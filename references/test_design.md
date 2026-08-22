@@ -13,15 +13,70 @@
 
 ## 强制工作流：从题面到零缺口覆盖
 
+写测试前还必须读取 `behavior_coverage_catalog.md`。原子拆解负责从题面正向枚举，覆盖目录负责按常见失败面反向查漏；两者缺一不可。
+
 ### 1. 先拆原子行为
 
 以最终 `instruction.md` 为唯一范围，逐句提取所有能判定对错的要求。拆分单位不是段落或功能模块，而是“可以单独写错、其他行为仍然正确”的最小行为。例如“只处理第一层中扩展名精确为 `.json` 的普通文件，其它目录项忽略”至少包含：只看第一层、扩展名大小写精确、必须是普通文件、目录/软链/其它扩展名忽略。任何一项都可能单独实现错误，因此不能合成一行“文件过滤已覆盖”。
 
 必须扫描这些容易遗漏的词及其同义表达：`只`、`仅`、`恰好`、`精确`、`不得`、`忽略`、`仍然`、`不计入`、`不回退`、`保持不变`、`全部清理`、`按……顺序`、`优先`、`超时`、`并发`、`重复运行`。还要逐项拆开枚举值、禁止格式、输出字段、表结构、计数来源、状态优先级和失败后的每个不变量。
 
+字段契约必须按等价类拆开。例如“1 到 100 的 JSON 整数，布尔值不算整数”至少包含：接受两个边界、拒绝边界外值、拒绝浮点数、字符串、布尔值和 null。表 schema 至少拆分表集合、列集合、列类型及关键约束；原子发布至少拆分验证失败、发布阶段失败、旧输出保持和临时文件清理。
+
+### 契约预算
+
+每个硬要求都需要 fixture、断言和反证。原子行为超过 40 项时先删减不影响业务目标的格式限制；确需保留则完整测试，不能把复杂题面本身当作 L3-L4 难度。测试函数数量不是覆盖率，综合测试数量也不能代替行为数量。
+
 ### 2. 建立临时行为覆盖矩阵
 
-矩阵放在项目目录外，例如临时目录中的 Markdown 或 TSV；提交前删除。每个原子行为一行：
+矩阵放在项目目录外，使用 JSON 以便自动审计；提交前删除。基本格式：
+
+```json
+{
+  "version": 2,
+  "instruction_sha256": "最终 instruction.md 的 SHA-256",
+  "tests_sha256": "最终 tests/test_outputs.py 的 SHA-256",
+  "oracle_stdout_sha256": "本次 Oracle verifier/test-stdout.txt 的 SHA-256",
+  "reviewed_atomicity": true,
+  "reviewed_category_mapping": true,
+  "coverage_packages": {
+    "json_text": {"applicable": true, "behavior_ids": ["JSON-01"]},
+    "filesystem": {"applicable": false, "reason": "题目不扫描文件系统候选"},
+    "database": {"applicable": false, "reason": "题目不读取或生成数据库"},
+    "time_selection": {"applicable": false, "reason": "没有时间或优先级选择契约"},
+    "atomic_publish": {"applicable": true, "behavior_ids": ["PUB-01"]},
+    "http_network": {"applicable": false, "reason": "没有网络服务"},
+    "initial_baseline": {"applicable": true, "behavior_ids": ["BASE-01"]}
+  },
+  "behaviors": [
+    {
+      "id": "PUB-01",
+      "location": "输出与失败恢复第 2 段",
+      "source_text": "替换失败时保持旧输出不变。",
+      "behavior": "目标替换失败不改变旧输出",
+      "category": "atomic_publish",
+      "fixture": "旧输出 + 不可写父目录 + 可成功处理的输入",
+      "test_name": "test_replace_failure_preserves_old_output",
+      "case_id": "PUB-01",
+      "assertion": "非零退出；旧输出字节和类型不变；无临时文件",
+      "counterexample": "允许程序运行至真实发布步骤后制造替换失败",
+      "mutation": "绕过发布失败后的恢复分支"
+    }
+  ]
+}
+```
+
+`case_id` 在多个行为复用参数化测试时必填，并须稳定打印到 Oracle 与反证 stdout。普通一行为一个测试函数时可以省略。
+
+逐项反证证据使用 JSONL，每行一项：
+
+```json
+{"behavior_id":"PUB-01","test_name":"test_replace_failure_preserves_old_output","kind":"isolated_mutation","mutation_description":"禁用第二个目标安装失败后的旧输出恢复","mutation_sha256":"64 位小写 SHA-256","exit_code":1,"output_file":"mutation-PUB-01.txt"}
+```
+
+`kind` 只允许 `isolated_mutation` 或 `counterexample_impl`。`mutation_sha256` 是实际变异实现或补丁的 SHA-256，不是输出文件哈希；`output_file` 相对 JSONL 所在目录，必须每个 behavior 独立，保存真实命令输出，并包含映射测试或 case ID 的 `FAIL`/`ERROR`。NOP、未修改 starter、Oracle/NOP 整体 trial 输出都不是逐项反证。不能只写结论，也不能把同一份失败日志登记给多项行为。
+
+人工工作时也可用下表理解每行含义：
 
 | ID | 题面原文/位置 | 原子行为 | 区分性 fixture | 测试函数 | 直接断言 | 临时错误改动 | 实测结果 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -37,11 +92,19 @@
 
 一项测试可以复用昂贵的环境搭建，但每个原子行为必须有独立可识别的断言和失败证据。只出现于共享 fixture、没有定向断言的行为仍算缺口。
 
+同一个测试映射多个行为时，每个行为都必须有不等于测试名且彼此唯一的稳定 `case_id`，Oracle 输出逐项显示 PASS，反证输出逐项显示 FAIL。`test_invalid_fields`、`test_schema_validation`、`test_atomic_failure`、`test_gateway_errors` 等宽泛名称不能在没有 case ID 的情况下承接大量规则。
+
+自动脚本只能标出高风险句和检查证据结构，不能替代语义判断。矩阵生成后必须人工完成两项复核并在顶层记录 `reviewed_atomicity: true` 与 `reviewed_category_mapping: true`：一是复合句、枚举、优先级和失败不变量是否拆到可独立失败；二是 category、fixture、测试和断言是否语义一致。禁止用入口可运行性测试兜底未知行为，或仅因测试执行过某段代码就建立映射。
+
 ### 3. 用反例证明测试有区分力
 
 “正确实现通过”只能证明兼容，不能证明测试能发现错误。对矩阵每一行，在任务的隔离副本中临时制造一个最小错误，例如放宽精确匹配、删除一次计数、颠倒一层优先级、跳过回滚、改错一个字段或禁用锁，然后只运行映射测试并确认失败。恢复隔离副本后再处理下一项，不得改动最终交付目录。
 
 若无法方便修改参考实现，可以制作一个只违反该行为的替代入口；关键是必须真实运行并得到失败结果，不能用“理论上会失败”代替。多个行为共用同一个错误改动时，只有能从测试输出明确看到每个对应断言分别失败，才可分别计为有效。
+
+### 原子发布的反证要求
+
+题面出现“原子替换”“失败保持不变”时，输入校验失败不能代替发布失败。必须让正确输入运行到发布阶段，再用非 root 用户和不可写父目录、只读挂载、容量限制、目标类型冲突或独立故障包装器制造至少一个真实失败。直接断言至少包括：非零退出、旧输出字节不变、目录项类型不变、输入未改写、无临时或备份残留。只看到源码使用 `os.replace` 不算证据。
 
 ### 4. 正向、反向和入口三重核对
 
@@ -49,7 +112,28 @@
 - 反向：逐项临时破坏行为，映射测试均出现预期 FAIL。
 - 入口：从真实 verifier stdout 核对所有测试名都出现；定义但未注册、被提前退出跳过、动态生成但未收集的测试均按未覆盖处理。
 
-NOP=0 只说明初始环境整体失败，不能替代逐项反证。固定样例的 golden 全量比较也只能兜底，不能替代矩阵中的直接断言。
+NOP=0 只说明初始环境整体失败，不能替代逐项反证。反证证据必须来自有明确身份的隔离变异或单行为错误实现；即使 NOP stdout 中恰好出现对应测试失败，也不得登记为 mutation evidence。固定样例的 golden 全量比较也只能兜底，不能替代矩阵中的直接断言。
+
+### 选择与计数的组合反例
+
+题面同时存在“先按优先级选最终记录”和“对淘汰记录计数”时，两条候选不足以证明计数口径。至少加入一个三候选以上 fixture，使扫描过程中的暂时胜者发生两次或以上变化，并让淘汰记录同时包含：与最终胜者业务字段完全相同的记录、与最终胜者不同的记录、选择键并列时靠下一层规则决胜的记录。直接断言最终胜者以及相对最终胜者计算的每个计数，防止实现逐条与当时胜者比较而多计或漏计。
+
+### 目录项类型与阶段故障矩阵
+
+凡题面约束某个输入或旧输出的目录项类型，都要按“路径 × 类型”列矩阵。对每个受约束路径判断 missing、regular file、directory、symlink、broken symlink 和可构造的其它类型（如 FIFO）是否适用，并分别测试；不能只测数据库软链后宣称所有目录项类型已覆盖。多目标发布还要覆盖旧目标类型不同的组合。
+
+失败恢复按真实执行阶段拆解：输入打开、临时创建、写入、flush/fsync、旧目标备份、首个目标安装、中间目标安装、末个目标安装和清理。只登记题面实际承诺的阶段，但每个适用阶段都必须用正确输入运行到该点后注入失败。每项直接核对退出码、各旧输出的 `lstat` 类型、软链目标、普通文件字节或目录树、输入摘要、权限（题面要求时）以及临时/备份残留。只用 `read_bytes()` 无法证明目录或软链类型保持。
+
+完成三重核对后运行：
+
+```bash
+python3 scripts/check_behavior_coverage.py <task_dir> \
+  --matrix /tmp/task-coverage-matrix.json \
+  --oracle-stdout /path/to/oracle/verifier/test-stdout.txt \
+  --mutation-evidence /tmp/task-mutation-evidence.jsonl
+```
+
+退出码不是 0 时不得交付。
 
 ### 5. 变更即失效
 
@@ -242,6 +326,7 @@ def test_dirty_formats_and_repeatability():
 - 用 `try/finally` 保证恢复原文件
 - 断言**具体输出值**（不只是"结构正确"）
 - 加**幂等性测试**（连续跑两次结果一致）
+- 这个综合 fixture 只负责组合回归；其中每个可独立失败的格式、过滤和计数规则仍须有独立测试或稳定 case ID、直接断言和逐项反证
 
 ---
 
@@ -345,10 +430,12 @@ exit 0
 - [ ] `test_convert_script_runnable` 先 `os.remove` 再 `subprocess.run`
 - [ ] instruction 列出的**每个结构性要求**都有对应的独立 test 函数
 - [ ] 建立 Prompt→Tests 覆盖清单；instruction 中每条可判定硬规则都有名称自解释且已注册的 test，不能只靠综合测试间接覆盖
+- [ ] 七个场景覆盖包逐项声明适用性；适用包的边界均已进入 JSON 矩阵
 - [ ] 最终 instruction 已按“可独立失败”粒度拆成行为覆盖矩阵，复合句、枚举项、否定式要求、优先级各层和失败不变量均没有合并漏项
 - [ ] 矩阵每行都有区分性 fixture、直接断言、真实入口中的测试名称和正向 PASS 证据
 - [ ] 矩阵每行都做过隔离反证：临时破坏该行为后映射测试实际 FAIL；不能用推测或 NOP 总结果代替
 - [ ] 从最终 verifier stdout 反向核对矩阵中的全部测试都实际执行，没有只定义未注册、前序失败后跳过或 helper 无断言
+- [ ] 参数化测试为每个原子行为打印稳定 case ID；一个宽泛测试名没有承接未区分的异构规则
 - [ ] 文件过滤、空主键忽略、特殊计数口径、无效候选不回退等否定式规则分别有“错误实现会产生不同结果”的 fixture 和断言
 - [ ] 严格格式的选择键（如更新时间、对账时间）与可多格式解析的业务时间分别测试；fixture 至少包含一个宽松解析器会错误接受的值（斜杠日期或缺少补零）
 - [ ] 一条记录可以同时触发多项质量问题时，fixture 必须逐项断言所有相关计数；不能因为第一个失败字段提前 `continue` 而漏记其余异常
@@ -356,5 +443,8 @@ exit 0
 - [ ] 如果场景涉及脏数据，有 `test_dirty_formats_and_repeatability` 或类似的覆盖
 - [ ] 有幂等性测试（连续跑两次结果一致）
 - [ ] 有 golden 整体对比作为兜底
+- [ ] 确定性初始数据的完整结果已核对全部业务结构和关键值，不只检查输出存在
+- [ ] 原子发布题真实注入了发布阶段失败，并核对旧输出类型/字节、输入和临时文件不变量
 - [ ] 无冗余测试（每个测试都需要 agent 真的动手才能通过）
+- [ ] `check_behavior_coverage.py` 使用最终文件哈希、Oracle stdout 和逐项反证 JSONL 运行通过
 - [ ] Harbor Oracle 跑过且 reward = 1.0，stdout 中矩阵全部测试为 PASS；NOP 跑过且 reward = 0.0。每个行为的反向 FAIL 证据来自隔离反证，不要求初始实现必然在每一项都失败

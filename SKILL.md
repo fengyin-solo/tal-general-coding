@@ -88,7 +88,9 @@ description: Talents AI 平台 General coding / Env Zero 出题助手。基于 T
 
 ### Step 3: 编写题目主体
 
-写 `instruction.md` 和 tests 前必须先读 `references/test_design.md`。题面与测试同步设计：每增加、删除或改写一条可判定要求，都要同步更新对应测试和覆盖证据，不能先写完复杂题面再凭印象补测试。
+写 `instruction.md` 和 tests 前必须先读 `references/test_design.md`，并按场景读取 `references/behavior_coverage_catalog.md`。题面与测试同步设计：每增加、删除或改写一条可判定要求，都要同步更新对应测试和覆盖证据，不能先写完复杂题面再凭印象补测试。
+
+先做**契约预算**：难度应来自环境探索、多阶段推理、状态交互和恢复，而不是堆积格式限制。每条硬要求都会产生独立测试与反证成本；原子行为超过 40 项时，必须逐项确认业务价值，删除无关限制或补齐全部证据，不能用少量综合测试承接大量 schema 条款。
 
 生成完整 5 个标准文件：
 
@@ -116,11 +118,12 @@ task_xxx/
 “Oracle 通过”“NOP 失败”“测试数量很多”都不能证明题面行为已覆盖。必须按 `references/test_design.md` 完成以下闭环：
 
 1. **原子化题面**：逐句读取最终版 `instruction.md`，把入口、输入识别、格式、过滤、校验、优先级、冲突、排序、计数、输出结构、失败状态、回滚、幂等、并发、性能和权限等要求拆成“可独立失败”的行为。一个句子含三个条件就至少拆成三个行为；“其它忽略”“不得改变”“只有……才……”等否定式要求也必须入表。
-2. **建立临时覆盖矩阵**：为每个行为记录题面原文/位置、反例 fixture、测试函数、关键断言和预期错误结果。矩阵只作为工作底稿放在项目目录外的临时位置，验收完成后删除，不能作为多余文件混入提交目录。
-3. **逐项直接验证**：每个原子行为必须至少有一个名称自解释、已注册执行的黑盒测试。fixture 必须同时包含能区分正确与错误实现的对照输入，断言必须观察该行为的直接结果；固定 golden、宽泛集成测试、代码静态阅读或“顺便走过分支”不能单独算覆盖。
-4. **运行反证**：在隔离副本中针对每个行为临时禁用、反转或绕过对应规则，或使用一个只违反该行为的错误实现，实际运行其映射测试并观察失败。没有观察到失败的测试视为无效，修正后重新验证。临时错误实现不得进入最终题目。
-5. **核对入口与输出**：从实际 verifier stdout 反向核对覆盖矩阵中的每个测试名称都运行且通过；测试定义存在但未注册、被前序异常跳过或只有 helper 没有断言，均视为未覆盖。
-6. **冻结后重扫**：完成 Oracle/NOP 后重新逐句扫描最终 `instruction.md`。覆盖矩阵必须为零缺口、零无效测试、零超出题面的隐藏断言。任何题面或测试改动都会使旧结论失效，必须重做受影响行为的正向与反向验证。
+2. **扫描场景覆盖包**：使用 `references/behavior_coverage_catalog.md` 检查 JSON/文本、文件系统、数据库、时间选择、原子发布、HTTP 网络和初始数据基线。适用项逐条入表；不适用项在矩阵中记录具体理由。
+3. **建立机器可审计矩阵**：按 `references/test_design.md` 的 JSON schema 记录题面原文/位置、反例 fixture、测试函数或稳定 case ID、直接断言、最小错误改动和预期失败。自动抽取只能提示待复核句，禁止把未知规则兜底映射到入口测试；必须人工确认原子拆分和覆盖包分类。矩阵、反证 JSONL 与输出证据只放在项目目录外，最终审计完成后删除。
+4. **逐项直接验证**：每个原子行为必须至少有一个名称自解释、已注册执行的黑盒测试或稳定参数化 case。fixture 必须同时包含能区分正确与错误实现的对照输入，断言必须观察该行为的直接结果；固定 golden、宽泛集成测试、代码静态阅读或“顺便走过分支”不能单独算覆盖。
+5. **运行反证并保存原始输出**：在隔离副本中针对每个行为临时禁用、反转或绕过对应规则，或使用一个只违反该行为的错误实现，只运行映射测试并确认非零退出。反证必须声明 `kind`、变异说明和变异文件哈希，并为每个行为保存独立原始输出；NOP、初始程序的整体验收输出或同一失败日志的批量复用不能作为逐项反证。临时错误实现不得进入最终题目。
+6. **核对入口与输出**：从实际 verifier stdout 反向核对覆盖矩阵中的每个测试名称或 case ID 都运行且通过；测试定义存在但未注册、被前序异常跳过或只有 helper 没有断言，均视为未覆盖。
+7. **冻结后自动审计**：完成 Oracle/NOP 后重新逐句扫描最终 `instruction.md`，并运行 `scripts/check_behavior_coverage.py`。矩阵必须为零缺口、零无效测试、零超出题面的隐藏断言。任何题面、参考实现、fixture、测试或断言改动都会使对应哈希和旧证据失效，必须重做受影响行为的正向与反向验证。
 
 如果某条要求无法构造可观察、可重复的黑盒判定，就在交付前把它改写成可验证契约或从题面删除。不得声称“全部覆盖”而不给出逐项运行证据。
 
@@ -176,6 +179,7 @@ task_xxx/
 - [ ] **显式校验所有结构性内容**（sheet 名 / 列名 / 指标名都要独立 test）
 - [ ] **行为覆盖矩阵零缺口**：最终 instruction 中每个可独立失败的行为都有题面位置、反例 fixture、名称自解释且已注册的测试、直接断言和实际运行证据
 - [ ] **逐项反证有效**：在隔离副本中临时破坏每个行为后，其映射测试确实失败；只靠 NOP 总分为 0 不能证明所有测试有效
+- [ ] **反证身份可核验**：每项证据的 `kind` 只能是隔离变异或单行为错误实现，包含非空变异说明与 SHA-256；每个行为使用独立输出文件，禁止复用 NOP/starter 整体失败日志
 - [ ] **否定式要求没有遗漏**：“忽略/不得/仅/恰好/不回退/失败保持不变/仍计数”等规则必须分别有能让错误实现产生不同可见结果的输入和断言
 - [ ] **复合规则已拆分**：格式中的每个禁止项、优先级的每一层、输出的每个字段、失败路径的每个不变量都按可独立失败行为覆盖，不能用一个宽泛测试名笼统代替
 - [ ] **覆盖核心业务行为**（按类目剔除已取消 / 按城市归一化 / 按支付方式含已取消 / 退款率在 [0,1] 等）
@@ -187,6 +191,13 @@ task_xxx/
 - [ ] **每个 sheet 都要有独立断言**——只测总览 + 支付方式，漏掉按类目/按城市TOP10 会被 `test_coverage_gap` fail
 - [ ] **避免过度约束**（不锁死 instruction 未规定的细节，如并列排序、行顺序）
 - [ ] **无冗余测试**（每个测试都需要 agent 真的动手才能通过）
+- [ ] JSON/文本、文件系统、数据库、时间选择、原子发布、HTTP 网络、初始数据基线七个覆盖包已逐项声明适用性；适用包零缺口
+- [ ] 字段契约按字段和等价类拆分；不能用一个 `test_invalid_fields` 覆盖少数样例后宣称完整 schema 已验证
+- [ ] 原子发布要求已真实注入发布阶段失败，并断言旧输出字节、目录项类型、输入和临时文件不变量；仅测试输入校验失败不算发布失败覆盖
+- [ ] 多候选选择/去重规则至少有一个三候选组合：扫描中胜者发生切换，淘汰项同时包含与最终胜者相同和不同的业务值，计数明确相对最终胜者计算
+- [ ] 受目录项类型约束的每个路径均按题面覆盖 missing / regular / directory / symlink / broken symlink / 其它类型；多输出发布还覆盖不同旧目标类型组合
+- [ ] 多阶段发布按适用阶段注入失败：临时创建、写入或 fsync、旧目标备份、首个/中间/末个目标安装与清理，并逐阶段核对输出、输入和残留不变量
+- [ ] 有确定性初始数据时，完整基线覆盖全部业务表/sheet/JSON 键/目录文件及关键结果，而非只检查输出存在
 
 **项目验收前**：
 - [ ] 删除 `review/` 目录（质检报告模板不参与构建/运行/解题/验证）
@@ -197,6 +208,7 @@ task_xxx/
 - [ ] 扫描批量模板信号：连续编号、统一句式、仅替换日期/项目名、同尺寸填充文件占比过高时，提交前必须重做数据
 - [ ] `instruction.md` 和四件套中没有 AI 产品名、内部评测术语、虚构个人经历或跨题复用的段落模板
 - [ ] 最终版 instruction 已重新逐句扫描，行为覆盖矩阵为零缺口；verifier stdout 能找到矩阵中全部测试名称，逐项反证均有实际失败记录
+- [ ] 已用最终文件哈希、Oracle stdout 与反证 JSONL 运行 `scripts/check_behavior_coverage.py`，退出码为 0
 - [ ] 交付说明报告“原子行为总数 / 已映射测试数 / 已完成反证数”，三者必须相等；不能只报告测试总数或 Harbor reward
 
 ### Step 4: Harbor Oracle + NOP 验证（必做）
@@ -250,7 +262,10 @@ NOP 必须 `reward = 0.0`，否则说明 starter/初始环境无需修复即可�
 ```bash
 cd /Users/fengyin/项目/TalentsAI/generalCoding/task_xxx
 find . -name ".DS_Store" -o -name "__pycache__" -o -name "*.pyc"
-python3 /path/to/tal-general-coding/scripts/check_submission.py .
+python3 /path/to/tal-general-coding/scripts/check_submission.py . \
+  --coverage-matrix /tmp/task_xxx-coverage-matrix.json \
+  --oracle-stdout /path/to/oracle/verifier/test-stdout.txt \
+  --mutation-evidence /tmp/task_xxx-mutation-evidence.jsonl
 python3 /path/to/tal-general-coding/scripts/check_authenticity.py .
 ```
 
@@ -275,16 +290,18 @@ python3 /path/to/tal-general-coding/scripts/check_authenticity.py .
 
 `package_manifest` 只在用户明确提供平台表单内容并要求核对时检查，不属于默认项目验收范围。
 
+题目尚未冻结时可以用 `check_submission.py . --skip-behavior-coverage` 只查其它静态项；该选项不构成交付证据，最终检查必须改为传入完整矩阵、Oracle stdout 和反证 JSONL。
+
 ### Step 7: 质检 fail 循环修复
 
 用户发来 `quality_check*.json` 后：
 
 1. 解析质检报告，定位 fail 项
 2. 区分**本地能改**和**平台侧要改**的问题
-3. 将报告点名的每条缺失行为拆成独立测试函数，并确认测试名称直接表达该规则、函数已加入主入口；不能只扩写题面或依赖其它综合 fixture 的间接覆盖
-4. 不只修报告点名项：按最终 instruction 重建完整行为覆盖矩阵，检查同类规则和相邻分支是否还有遗漏
-5. 修本地文件，并在隔离副本中逐项执行反证；映射测试未失败的继续修到有效
-6. 核对 `submission_notes.md` 的分类仍是用户确认的唯一合法类型；运行 `scripts/check_submission.py` 和 `scripts/check_authenticity.py`；批量修题时将全部题目目录一次传给真实性扫描器，再用 Harbor 的 `TaskConfig.model_validate_toml` 确认 metadata 字段没有被静默丢弃
+3. 将报告点名的每条缺失行为拆成独立测试函数或稳定参数化 case，并确认名称/ID 直接表达该规则、已加入主入口；不能只扩写题面或依赖其它综合 fixture 的间接覆盖
+4. 不只修报告点名项：按最终 instruction 重建完整行为覆盖矩阵，并用 `references/behavior_coverage_catalog.md` 扫描同类规则和相邻分支，重点检查软链接、完整 schema、字段类型、范围越界、响应读取失败和原子发布失败
+5. 修本地文件，并在隔离副本中逐项执行真实变异，保存每项独立失败输出及变异 SHA-256；NOP、starter 整体输出和重复日志不得登记为反证，映射测试未失败的继续修到有效
+6. 核对 `submission_notes.md` 的分类仍是用户确认的唯一合法类型；带覆盖参数运行 `scripts/check_submission.py`，再运行 `scripts/check_authenticity.py`；批量修题时将全部题目目录一次传给真实性扫描器，再用 Harbor 的 `TaskConfig.model_validate_toml` 确认 metadata 字段没有被静默丢弃
 7. 重新跑 Harbor Oracle（reward=1.0）和 NOP（reward=0.0）
 8. 读取 verifier stdout，按覆盖矩阵逐项核对测试名称、执行状态和断言结果，确认零缺口后再报告实际运行结论
 
@@ -358,6 +375,7 @@ cd ~/Desktop/hl-harbor && ~/.local/bin/uv run harbor trials start -p <题目路�
 - `references/quality_check_history.md` — 历史质检 fail 修复对照（含 task_002 实战经验）
 - `references/task_toml_schema.md` — task.toml 字段细节（pydantic 校验规则）
 - `references/test_design.md` — verifier 设计模式、行为覆盖矩阵与逐项反证门禁；编写 instruction 和 tests 前必读
+- `references/behavior_coverage_catalog.md` — JSON、文件系统、数据库、时间、原子发布、HTTP 和初始基线的场景覆盖包；冻结题面后必读
 - `references/r1_r3_deep_review.md` — **R1/R2/R3 深度质检报告分析**（reward hack / 数据契约 / golden 过度约束 / canary 争议 / agentic 特征等）⭐
 - `references/authenticity.md` — 面向提交产物的真实性、自然表达、去模板化和生成数据门禁；创建题目或写四件套时必读
 - `references/platform_four_fields.md` — 生成或在 TalentsAI 页面填写 Prompt、环境思路、测试思路、参考解思路时必读
@@ -369,4 +387,5 @@ cd ~/Desktop/hl-harbor && ~/.local/bin/uv run harbor trials start -p <题目路�
 - `scripts/inject_dirty.py` — 基于用户改后的 Excel 重新注入脏数据（保留业务外观）
 - `scripts/regen_golden.py` — 基于当前 init.xlsx 重新生成 golden.xlsx 并同步到 tests/
 - `scripts/check_submission.py` — 提交前红线检查（扫 task.toml/Dockerfile/tests 是否合规）
+- `scripts/check_behavior_coverage.py` — 审计最终题面哈希、原子行为矩阵、测试发现、Oracle stdout 和逐项反证证据
 - `scripts/check_authenticity.py` — 扫描内部术语、未经确认的个人经历、模板化措辞、跨题重复和单模板大规模数据生成风险；支持一次传入多个题目目录

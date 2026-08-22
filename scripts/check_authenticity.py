@@ -90,6 +90,7 @@ def scan_large_generators(task, issues):
 
 def normalized_sentences(text):
     text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+    text = re.sub(r"^>\s*题目类型：.*$", " ", text, flags=re.MULTILINE)
     text = re.sub(r"`[^`]+`", "<技术项>", text)
     text = re.sub(r"^#+\s+.*$", " ", text, flags=re.MULTILINE)
     result = []
@@ -103,6 +104,7 @@ def normalized_sentences(text):
 
 def char_ngrams(text, size=5):
     text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    text = re.sub(r"^>\s*题目类型：.*$", "", text, flags=re.MULTILINE)
     text = re.sub(r"`[^`]+`", "<技术项>", text)
     text = re.sub(r"^#+\s+.*$", "", text, flags=re.MULTILINE)
     text = re.sub(r"[\s\d\W_]+", "", text, flags=re.UNICODE)

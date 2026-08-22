@@ -13,13 +13,15 @@
 3. solve.sh / test.sh 无 canary
 4. solve.sh 不引用 solution/ 之外的文件（solve_references）
 5. test.sh 写 reward 后立即 chmod 0444（防 reward hack）
-6. tests 覆盖检查（测试用例数量）
+6. tests AST 发现（函数式 / pytest / unittest.TestCase）
 7. solution/golden.xlsx 和 tests/golden.xlsx 同时存在时内容一致
 8. 多余文件检查（review/、系统缓存、编辑器/助手内部目录）
 9. submission_notes.md 含且仅含一个合法题目类型
 10. 面向提交文档的真实性、内部术语和单模板大规模数据风险
+11. 最终题面行为矩阵、Oracle stdout 与逐项反证证据
 """
 import argparse
+import ast
 import os
 import re
 import subprocess
@@ -290,16 +292,73 @@ def check_test_sh(task_dir, issues):
         issues.append("❌ tests/test.sh: 写 reward.txt 后未 chmod 0444（agent 可启动后台进程篡改 reward）")
 
 
+def discover_test_names(path):
+    """Discover function, pytest-style method, and unittest-style method tests."""
+    try:
+        tree = ast.parse(open(path, encoding="utf-8").read(), filename=path)
+    except (OSError, SyntaxError) as exc:
+        return set(), str(exc)
+    names = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+            names.add(node.name)
+        elif isinstance(node, ast.ClassDef):
+            for child in node.body:
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test_"):
+                    names.add(f"{node.name}.{child.name}")
+    return names, None
+
+
 def check_test_outputs(task_dir, issues):
     path = os.path.join(task_dir, "tests", "test_outputs.py")
     if not os.path.exists(path):
         issues.append("⚠️  tests/test_outputs.py 不存在（如果只用 test.sh 也可以）")
         return
-    src = open(path).read()
-    n_tests = len(re.findall(r"^def\s+test_", src, re.MULTILINE))
+    tests, error = discover_test_names(path)
+    if error:
+        issues.append(f"❌ tests/test_outputs.py 无法通过 AST 解析: {error}")
+        return
+    n_tests = len(tests)
     if n_tests < 3:
         issues.append(f"⚠️  tests/test_outputs.py: 只有 {n_tests} 个测试用例（推荐 ≥5）")
     print(f"  ℹ️  test_outputs.py 有 {n_tests} 个测试用例")
+
+
+def check_behavior_coverage(task_dir, matrix, oracle_stdout, mutation_evidence, skip, issues):
+    values = (matrix, oracle_stdout, mutation_evidence)
+    if skip:
+        if any(values):
+            issues.append("❌ --skip-behavior-coverage 不能与行为覆盖证据参数同时使用")
+        else:
+            print("  ⚠️  已跳过行为覆盖审计；该模式只用于中间态静态检查，不能作为最终交付证据")
+        return
+    if not any(values):
+        issues.append("❌ 缺少行为覆盖证据；必须提供 --coverage-matrix、--oracle-stdout 和 --mutation-evidence（中间态检查才可显式使用 --skip-behavior-coverage）")
+        return
+    if not all(values):
+        issues.append("❌ 行为覆盖审计参数必须同时提供 --coverage-matrix、--oracle-stdout 和 --mutation-evidence")
+        return
+    checker = os.path.join(os.path.dirname(__file__), "check_behavior_coverage.py")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            checker,
+            os.path.abspath(task_dir),
+            "--matrix",
+            os.path.abspath(matrix),
+            "--oracle-stdout",
+            os.path.abspath(oracle_stdout),
+            "--mutation-evidence",
+            os.path.abspath(mutation_evidence),
+        ],
+        text=True,
+        capture_output=True,
+    )
+    if result.stdout.strip():
+        print(result.stdout.rstrip())
+    if result.returncode != 0:
+        issues.append("❌ 行为覆盖审计未通过")
 
 
 def check_golden_consistency(task_dir, issues):
@@ -353,6 +412,14 @@ def check_init_xlsx(task_dir, issues):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("task_dir", help="题目目录")
+    parser.add_argument("--coverage-matrix", help="项目目录外的 coverage-matrix.json")
+    parser.add_argument("--oracle-stdout", help="Harbor Oracle verifier/test-stdout.txt")
+    parser.add_argument("--mutation-evidence", help="逐项反证 JSONL")
+    parser.add_argument(
+        "--skip-behavior-coverage",
+        action="store_true",
+        help="仅用于题目尚未冻结时的中间态静态检查；最终交付禁止使用",
+    )
     args = parser.parse_args()
 
     task_dir = os.path.abspath(args.task_dir)
@@ -368,6 +435,14 @@ def main():
     check_solve_sh(task_dir, issues)
     check_test_sh(task_dir, issues)
     check_test_outputs(task_dir, issues)
+    check_behavior_coverage(
+        task_dir,
+        args.coverage_matrix,
+        args.oracle_stdout,
+        args.mutation_evidence,
+        args.skip_behavior_coverage,
+        issues,
+    )
     check_golden_consistency(task_dir, issues)
     check_extra_files(task_dir, issues)
     check_init_xlsx(task_dir, issues)
