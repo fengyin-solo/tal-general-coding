@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""提交前红线检查（含 R1/R2/R3 深度质检要点）
+
+用法：
+    python check_submission.py <task_dir>
+
+示例：
+    python check_submission.py /Users/fengyin/项目/TalentsAI/generalCoding/task_002_fullstack
+
+检查项：
+1. task.toml 合规（version 顶层 / authors 字典列表 / allow_internet 必须显式为 true / 含 expert_time_estimate / timeout 合理 / category 合理 / difficulty 合理）
+2. Dockerfile 合规（基础镜像锁 digest / 无 canary / 离线安装 / pip 包钉版本 pip_pinning）
+3. solve.sh / test.sh 无 canary
+4. solve.sh 不引用 solution/ 之外的文件（solve_references）
+5. test.sh 写 reward 后立即 chmod 0444（防 reward hack）
+6. tests 覆盖检查（测试用例数量）
+7. solution/golden.xlsx 和 tests/golden.xlsx 同时存在时内容一致
+8. 多余文件检查（review/、系统缓存、编辑器/助手内部目录）
+9. submission_notes.md 含且仅含一个合法题目类型
+10. 面向提交文档的真实性、内部术语和单模板大规模数据风险
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tomllib
+
+
+TASK_CATEGORIES = {
+    "A.1 代码开发 (Coding)",
+    "A.2 编译构建 (Build & Compilation)",
+    "A.3 版本控制 (Version Control)",
+    "A.4 Web开发 (Web Development)",
+    "A.5 软件测试 (Testing)",
+    "A.6 调试与排错 (Debugging)",
+    "A.7 API与集成 (API & Integration)",
+    "A.8 文档处理 (Document Processing)",
+    "B.1 系统配置 (System Configuration)",
+    "B.2 网络管理 (Network Management)",
+    "B.3 容器与虚拟化 (Container & Virtualization)",
+    "B.4 日志与监控 (Logging & Monitoring)",
+    "B.5 包管理 (Package Management)",
+    "B.6 文件操作 (File Operations)",
+    "B.7 自动化运维 (Automation)",
+    "C.1 数据处理 (Data Processing)",
+    "C.2 数据分析 (Data Analysis)",
+    "C.3 数据可视化 (Visualization)",
+    "C.4 机器学习训练 (ML Training)",
+    "C.5 模型推理部署 (ML Inference)",
+    "C.6 计算机视觉 (Computer Vision)",
+    "C.7 自然语言处理 (NLP)",
+    "C.8 数据工程 (Data Engineering)",
+    "C.9 深度学习框架 (DL Frameworks)",
+    "D.1 数值计算 (Numerical Computing)",
+    "D.2 统计分析 (Statistical Analysis)",
+    "D.3 物理模拟 (Physics Simulation)",
+    "D.4 生物信息学 (Bioinformatics)",
+    "D.5 地球科学 (Earth Science)",
+    "D.6 天文与空间 (Astronomy)",
+    "D.7 化学与材料 (Chemistry)",
+    "D.8 仿真建模 (Simulation & Modeling)",
+    "E.1 网络安全 (Network Security)",
+    "E.2 应用安全 (Application Security)",
+    "E.3 密码学 (Cryptography)",
+    "E.4 数据安全 (Data Security)",
+    "E.5 漏洞修复 (Vulnerability Fix)",
+    "F.1 制造优化 (Manufacturing)",
+    "F.2 能源系统 (Energy Systems)",
+    "F.3 控制系统 (Control Systems)",
+    "F.4 优化算法 (Optimization)",
+    "F.5 规划调度 (Planning & Scheduling)",
+    "F.6 金融建模 (Financial Modeling)",
+    "G.1 游戏AI (Game AI)",
+    "G.2 游戏开发 (Game Development)",
+    "G.3 益智解谜 (Puzzles)",
+    "G.4 多媒体处理 (Multimedia)",
+    "H.1 数学问题 (Mathematics)",
+    "H.2 个人助理 (Personal Assistant)",
+    "H.3 通用工具 (General Tools)",
+    "H.4 杂项 (Miscellaneous)",
+}
+
+
+def check_task_category(task_dir, issues):
+    path = os.path.join(task_dir, "submission_notes.md")
+    if not os.path.isfile(path):
+        issues.append("❌ submission_notes.md 不存在，无法确认题目类型")
+        return
+
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    prefix = "> 题目类型："
+    category_lines = [line for line in lines if line.startswith(prefix)]
+    if not category_lines:
+        issues.append("❌ submission_notes.md 缺少题目类型行（格式：> 题目类型：B.7 自动化运维 (Automation)）")
+        return
+    if len(category_lines) != 1:
+        issues.append(f"❌ submission_notes.md 必须恰好有一个题目类型，当前有 {len(category_lines)} 个")
+        return
+
+    category = category_lines[0][len(prefix):]
+    if category not in TASK_CATEGORIES:
+        issues.append(f"❌ submission_notes.md 题目类型不在规定分类中: {category or '<空>'}")
+
+
+def check_authenticity(task_dir, issues):
+    """单题真实性门禁；多题横向相似度仍由独立脚本统一检查。"""
+    checker = os.path.join(os.path.dirname(__file__), "check_authenticity.py")
+    if not os.path.isfile(checker):
+        issues.append("❌ 无法加载真实性检查器: scripts/check_authenticity.py 不存在")
+        return
+    result = subprocess.run(
+        [sys.executable, "-B", checker, os.path.abspath(task_dir)],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode == 0:
+        return
+    if result.returncode == 2:
+        issues.append(f"❌ 真实性检查器执行失败: {result.stdout.strip() or result.stderr.strip()}")
+        return
+    for line in result.stdout.splitlines():
+        if line.startswith("ERROR:"):
+            issues.append(f"❌ 真实性门禁: {line.removeprefix('ERROR:').strip()}")
+
+
+def check_task_toml(task_dir, issues):
+    path = os.path.join(task_dir, "task.toml")
+    if not os.path.exists(path):
+        issues.append("❌ task.toml 不存在")
+        return
+    src = open(path).read()
+
+    # version 顶层
+    if not re.search(r"^version\s*=", src, re.MULTILINE):
+        issues.append("❌ task.toml: version 字段不在顶层")
+
+    # version 不应在 [task] 里
+    task_section = re.search(r"\[task\]([^\[]*)", src, re.DOTALL)
+    if task_section and re.search(r"^\s*version\s*=", task_section.group(1), re.MULTILINE):
+        issues.append("❌ task.toml: version 字段不应放在 [task] 段里")
+
+    # authors 字典列表
+    if re.search(r'authors\s*=\s*\[\s*"', src):
+        issues.append("❌ task.toml: authors 是字符串列表，应改为 [{ name = \"xxx\" }]")
+    if not re.search(r'authors\s*=\s*\[\s*\{', src) and not re.search(r"authors\s*=\s*\[\s*\]", src):
+        issues.append("⚠️  task.toml: authors 字段格式可能不对（应为 [{ name = \"xxx\" }] 或 []）")
+
+    # allow_internet 必须显式为 true（不能 false，也不能省略）
+    if re.search(r"allow_internet\s*=\s*false", src):
+        issues.append("❌ task.toml: allow_internet 不能是 false（必须显式写 true）")
+    elif not re.search(r"allow_internet\s*=\s*true", src):
+        issues.append("❌ task.toml: 缺少 allow_internet = true（必须显式写出，不要省略）")
+
+    # 用结构化解析确认字段归属；放错 section 的字段可能被 Harbor 静默忽略。
+    try:
+        config = tomllib.loads(src)
+    except tomllib.TOMLDecodeError as exc:
+        issues.append(f"❌ task.toml: TOML 解析失败: {exc}")
+        config = {}
+    metadata = config.get("metadata", {})
+    if "expert_time_estimate" not in metadata:
+        if "expert_time_estimate" in config.get("agent", {}):
+            issues.append("❌ task.toml: expert_time_estimate 放在 [agent] 会被忽略，必须移到 [metadata]")
+        else:
+            issues.append("❌ task.toml: [metadata] 缺少 expert_time_estimate 字段")
+
+    # agent.timeout_sec 合理（不要过长）
+    agent_timeout_match = re.search(r"\[agent\][^\[]*timeout_sec\s*=\s*(\d+)", src, re.DOTALL)
+    if agent_timeout_match:
+        timeout = int(agent_timeout_match.group(1))
+        if timeout > 3600:
+            issues.append(f"❌ task.toml: agent.timeout_sec = {timeout} 过长（> 1 小时），建议 easy=300, medium=600, hard=900-1800")
+
+    # category 检查
+    category_match = re.search(r'category\s*=\s*"([^"]+)"', src)
+    if category_match:
+        cat = category_match.group(1)
+        # 模糊 category 警告
+        if cat in ["fullstack"]:
+            issues.append(f"⚠️  task.toml: category = \"{cat}\" 可能过泛，建议用 data-engineering / devops / backend / sre 等具体领域")
+
+    # tags 检查
+    tags_match = re.search(r"tags\s*=\s*\[([^\]]+)\]", src)
+    if tags_match:
+        tags_str = tags_match.group(1)
+        # 过泛的 tags
+        if '"python"' in tags_str or '"report"' in tags_str:
+            issues.append(f"⚠️  task.toml: tags 含过泛的词（python / report），建议换成具体技术栈")
+
+
+def check_dockerfile(task_dir, issues):
+    path = os.path.join(task_dir, "environment", "Dockerfile")
+    if not os.path.exists(path):
+        issues.append("❌ environment/Dockerfile 不存在")
+        return
+    src = open(path).read()
+
+    # canary 不应该在（R3 质检会判"模板化流水线残留"）
+    if "terminal-bench-canary" in src or "BENCHMARK DATA SHOULD NEVER APPEAR" in src:
+        issues.append("❌ Dockerfile: 含 terminal-bench-canary，R3 质检会判合成风险，必须删除")
+
+    # 基础镜像锁 digest
+    from_match = re.search(r"^FROM\s+(\S+)", src, re.MULTILINE)
+    if from_match:
+        image = from_match.group(1)
+        if "@sha256:" not in image:
+            issues.append(f"❌ Dockerfile: 基础镜像没用 digest 锁定 ({image})")
+        # 检查是否含补丁版本
+        if ":" in image:
+            tag = image.split(":")[1].split("@")[0]
+            if tag.count(".") < 2:
+                issues.append(f"❌ Dockerfile: 基础镜像没锁补丁版本 ({tag}，应类似 3.13.15)")
+
+    # 如果用 pip install，必须 --no-index
+    if "pip install" in src and "--no-index" not in src:
+        issues.append("⚠️  Dockerfile: 用 pip install 但没用 --no-index（如果环境离线会失败）")
+
+    # pip install 必须钉版本（pip_pinning 质检项）
+    # 例外：--find-links 离线 wheel 场景（wheel 文件名自带版本号）
+    for m in re.finditer(r"pip install\s+([^\n]+)", src):
+        pip_args = m.group(1)
+        # 离线 wheel 场景跳过（wheel 文件名自带版本号）
+        if "--find-links" in pip_args:
+            continue
+        # 跳过 -r requirements.txt 场景
+        if "-r " in pip_args:
+            continue
+        # 提取包名 token（跳过 --flag 和 --flag value）
+        tokens = pip_args.split()
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok.startswith("--"):
+                # 带值的 flag（如 --index-url）跳过下一个 token
+                if tok in ("--index-url", "--extra-index-url", "--target", "--prefix"):
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            # 这是一个包名 token
+            if "==" not in tok and not tok.endswith(".whl") and not tok.endswith(".tar.gz"):
+                issues.append(f"❌ Dockerfile: pip 包未钉版本: {tok}（应写 pkg==x.y.z，pip_pinning 质检项会 fail）")
+            i += 1
+
+    # /logs/verifier 权限
+    if "/logs/verifier" not in src:
+        issues.append("⚠️  Dockerfile: 未创建 /logs/verifier 目录")
+
+
+def check_solve_sh(task_dir, issues):
+    path = os.path.join(task_dir, "solution", "solve.sh")
+    if not os.path.exists(path):
+        issues.append("❌ solution/solve.sh 不存在")
+        return
+    src = open(path).read()
+    if "terminal-bench-canary" in src or "BENCHMARK DATA SHOULD NEVER APPEAR" in src:
+        issues.append("❌ solution/solve.sh: 含 terminal-bench-canary，R3 质检会判合成风险，必须删除")
+
+    # solve_references 检查：solve.sh 不应引用 solution/ 之外的文件路径
+    # （agent 应该产出的文件，如 /app/convert.py，不能被 solve.sh 直接依赖）
+    # 允许的引用：/logs/（verifier 输出）、/solution/、/tmp/、系统路径
+    suspicious_refs = re.findall(r"\b(?:cat|cp|source|python3?|bash|sh)\s+(/(?:app|data|output|home|opt|srv|var)/\S+)", src)
+    for ref in suspicious_refs:
+        # 如果是写入操作（> 或 heredoc 目标），不算引用
+        # 简单启发：检查该行是否是重定向写入
+        line_match = re.search(rf"^[^\n]*{re.escape(ref)}[^\n]*$", src, re.MULTILINE)
+        if line_match and re.search(r">\s*" + re.escape(ref), line_match.group(0)):
+            continue  # 是写入目标，OK
+        issues.append(f"⚠️  solution/solve.sh: 引用了 solution/ 之外的路径 {ref}（R3 solve_references 会警告；应改为 heredoc 写入或从 solution/ 复制）")
+
+
+def check_test_sh(task_dir, issues):
+    path = os.path.join(task_dir, "tests", "test.sh")
+    if not os.path.exists(path):
+        issues.append("❌ tests/test.sh 不存在")
+        return
+    src = open(path).read()
+    if "terminal-bench-canary" in src or "BENCHMARK DATA SHOULD NEVER APPEAR" in src:
+        issues.append("❌ tests/test.sh: 含 terminal-bench-canary，R3 质检会判合成风险，必须删除")
+    if "/logs/verifier/reward.txt" not in src:
+        issues.append("⚠️  tests/test.sh: 未写 /logs/verifier/reward.txt")
+
+    # 防 reward hack：写 reward 后必须 chmod
+    if "reward.txt" in src and "chmod" not in src:
+        issues.append("❌ tests/test.sh: 写 reward.txt 后未 chmod 0444（agent 可启动后台进程篡改 reward）")
+
+
+def check_test_outputs(task_dir, issues):
+    path = os.path.join(task_dir, "tests", "test_outputs.py")
+    if not os.path.exists(path):
+        issues.append("⚠️  tests/test_outputs.py 不存在（如果只用 test.sh 也可以）")
+        return
+    src = open(path).read()
+    n_tests = len(re.findall(r"^def\s+test_", src, re.MULTILINE))
+    if n_tests < 3:
+        issues.append(f"⚠️  tests/test_outputs.py: 只有 {n_tests} 个测试用例（推荐 ≥5）")
+    print(f"  ℹ️  test_outputs.py 有 {n_tests} 个测试用例")
+
+
+def check_golden_consistency(task_dir, issues):
+    sol_golden = os.path.join(task_dir, "solution", "golden.xlsx")
+    test_golden = os.path.join(task_dir, "tests", "golden.xlsx")
+    # golden 可只存在于 verifier 一侧，也可以完全不使用；仅在两份都存在时比对。
+    if not (os.path.exists(sol_golden) and os.path.exists(test_golden)):
+        return
+
+    # 用 md5 对比
+    import hashlib
+    md5_sol = hashlib.md5(open(sol_golden, "rb").read()).hexdigest()
+    md5_test = hashlib.md5(open(test_golden, "rb").read()).hexdigest()
+    if md5_sol != md5_test:
+        issues.append("❌ solution/golden.xlsx 和 tests/golden.xlsx 内容不一致")
+
+
+def check_extra_files(task_dir, issues):
+    # review/ 目录是多余的
+    review_dir = os.path.join(task_dir, "review")
+    if os.path.isdir(review_dir):
+        issues.append("⚠️  review/ 目录是多余的（不参与构建、运行或验证），建议删除")
+
+    # solution/golden.xlsx 是否多余（取决于 tests 是否已有一份）
+    sol_golden = os.path.join(task_dir, "solution", "golden.xlsx")
+    test_golden = os.path.join(task_dir, "tests", "golden.xlsx")
+    if os.path.exists(sol_golden) and os.path.exists(test_golden):
+        issues.append("⚠️  solution/golden.xlsx 和 tests/golden.xlsx 同时存在，可能多余（看场景决定，多数情况只留 tests/golden.xlsx）")
+
+    forbidden_dirs = {"__pycache__", ".kunlunxiaozhi", ".idea", ".vscode"}
+    reported_dirs = set()
+    for root, dirs, files in os.walk(task_dir):
+        for dirname in dirs:
+            if dirname in forbidden_dirs:
+                rel = os.path.relpath(os.path.join(root, dirname), task_dir)
+                if rel not in reported_dirs:
+                    issues.append(f"❌ 多余目录: {rel}/（提交前必须删除）")
+                    reported_dirs.add(rel)
+        for filename in files:
+            if filename == ".DS_Store" or filename.endswith(".pyc"):
+                rel = os.path.relpath(os.path.join(root, filename), task_dir)
+                issues.append(f"❌ 多余文件: {rel}（提交前必须删除）")
+
+
+def check_init_xlsx(task_dir, issues):
+    path = os.path.join(task_dir, "environment", "sheet", "init.xlsx")
+    if not os.path.exists(path):
+        issues.append("⚠️  environment/sheet/init.xlsx 不存在（如果场景不需要 Excel 可忽略）")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("task_dir", help="题目目录")
+    args = parser.parse_args()
+
+    task_dir = os.path.abspath(args.task_dir)
+    if not os.path.isdir(task_dir):
+        print(f"❌ 目录不存在: {task_dir}")
+        sys.exit(1)
+
+    print(f"=== 检查题目: {task_dir} ===\n")
+
+    issues = []
+    check_task_toml(task_dir, issues)
+    check_dockerfile(task_dir, issues)
+    check_solve_sh(task_dir, issues)
+    check_test_sh(task_dir, issues)
+    check_test_outputs(task_dir, issues)
+    check_golden_consistency(task_dir, issues)
+    check_extra_files(task_dir, issues)
+    check_init_xlsx(task_dir, issues)
+    check_task_category(task_dir, issues)
+    check_authenticity(task_dir, issues)
+
+    print()
+    if not issues:
+        print("✅ 全部检查通过")
+        sys.exit(0)
+    else:
+        print(f"=== 发现 {len(issues)} 个问题 ===\n")
+        for issue in issues:
+            print(issue)
+        # 区分严重等级
+        errors = [i for i in issues if i.startswith("❌")]
+        warnings = [i for i in issues if i.startswith("⚠️")]
+        print(f"\n错误 {len(errors)} / 警告 {len(warnings)}")
+        if errors:
+            sys.exit(1)
+        else:
+            sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

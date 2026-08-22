@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 本地缓存与临时文件
+.kunlunxiaozhi/
+.DS_Store
+*.swp
+
+# 评测产物（题目临时目录）
+task_*/
+review/

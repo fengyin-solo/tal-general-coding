@@ -1,0 +1,394 @@
+# 质检 fail 修复对照表
+
+> 基于 task_002_fullstack 实战经验，记录所有踩过的质检坑。
+
+## 平台质检维度一览
+
+质检报告会输出以下字段，每个字段 `pass` 或 `fail`：
+
+- `anti_cheating_measures` — 反作弊（不能把 tests/solution 复制到镜像里）
+- `behavior_in_task_description` — instruction 是否描述了所有要测的行为
+- `behavior_in_tests` — tests 是否覆盖 instruction 里的所有硬要求
+- `configured_users_available` — 用户配置
+- `file_reference_mentioned` — 文件路径引用一致
+- `hardcoded_solution` — solve 是否硬编码答案
+- `informative_test_structure` — 测试结构是否清晰
+- `internet_access_required` — 网络配置
+- `non_terminating_processes` — 是否有失控后台进程
+- `package_format_compliance` — 包格式合规
+- `pinned_dependencies` — 依赖固定
+- `structured_data_schema` — 结构化数据 schema
+- `task_config_compliance` — task.toml 配置合规
+- `test_deps_in_image` — 测试依赖
+- `tests_or_solution_in_image` — tests/solution 不应进入运行镜像
+- `typos` — 拼写错误
+
+---
+
+## 历史 fail 案例 + 修复方案
+
+### 案例 1：`package_format_compliance` + `typos`
+
+**错误描述**：
+> "Dockerfile 使用 `COPY wheels/`，但 package_manifest 提供的是 `environment/wheeks/`"
+
+**根因**：平台表单 `package_manifest` 里把 `wheels/` 拼成了 `wheeks/`（多个 e）。
+
+**修复**：**平台侧**改表单，把 `wheeks` 改成 `wheels`。**本地不动**。
+
+**预防**：提交前 diff 一遍 package_manifest 路径 vs Dockerfile COPY 指令。
+
+---
+
+### 案例 2：`pinned_dependencies`
+
+**错误描述**：
+> "基础镜像仅为 `python:3.13-slim-bookworm`，未固定 Python 的具体补丁版本"
+
+**根因**：只写了 `major.minor` 版本，没写补丁版本，也没用 digest 锁定。
+
+**修复**：
+
+```dockerfile
+# 错
+FROM python:3.13-slim-bookworm
+
+# 对
+FROM python:3.13.15-slim-bookworm@sha256:00faa2debb87529f9f0764e9491d8ba400a3678976616c3bd7cb193745ac20d1
+```
+
+**查 digest 的命令**：
+
+```bash
+docker pull python:3.13-slim-bookworm
+docker inspect python:3.13-slim-bookworm --format='{{.RepoDigests}}'
+# 看具体 Python 版本
+docker run --rm python:3.13-slim-bookworm python3 --version
+```
+
+---
+
+### 案例 3：`behavior_in_tests`（第 1 次）
+
+**错误描述**：
+> "未单独检查 /app/convert.py 的存在性和可独立运行要求"
+
+**根因**：instruction 里要求"脚本写到 /app/convert.py 可直接 python3 运行"，但 tests 没单独校验这两点。
+
+**修复**：在 test_outputs.py 新增 2 个用例：
+
+```python
+def test_convert_script_exists():
+    assert os.path.exists("/app/convert.py")
+    assert os.path.isfile("/app/convert.py")
+
+def test_convert_script_runnable():
+    # 关键：先删除已有产物，防止模型直接放结果文件
+    if os.path.exists("/output/report.xlsx"):
+        os.remove("/output/report.xlsx")
+    result = subprocess.run(["python3", "/app/convert.py"], capture_output=True, timeout=60)
+    assert result.returncode == 0
+```
+
+---
+
+### 案例 4：`internet_access_required`
+
+**错误描述**：
+> "task.toml 必须配置 environment.allow_internet=true，禁止设置为 false 或省略"
+
+**根因**：平台规则——`allow_internet` 必须**显式写 `true`**，不能 `false`，也不要省略。平台自己会通过 no-network compose 强制隔离网络。
+
+**修复**：确保 `[environment]` 段里**显式写出** `allow_internet = true`（不要省略，也不要写 `false`）。
+
+**关键洞察**：离线场景的"离线"是**在 Dockerfile 里用 `pip install --no-index` 实现**，不是在 task.toml 里声明。
+
+---
+
+### 案例 5：`behavior_in_tests`（第 2 次）
+
+**错误描述**：
+> "测试仅检查脚本存在、可运行、report.xlsx 存在并与 golden.xlsx 完全一致；**未独立验证 instruction 要求的 5 个 sheet**"
+
+**根因**：虽然 golden.xlsx 里有 5 个 sheet，但 test_outputs.py 没有显式断言"必须有 5 个 sheet 且名称是 X/Y/Z/W/V"。
+
+**修复**：把 instruction 里**所有结构性要求**都拆成独立 test：
+
+```python
+EXPECTED_SHEETS = ["总览", "按类目", "按城市TOP10", "按支付方式", "数据质量报告"]
+EXPECTED_HEADERS = {
+    "总览": ["指标", "数值"],
+    "按类目": ["商品类目", "订单数", "GMV", "GMV占比"],
+    "按城市TOP10": ["客户城市", "订单数", "GMV"],
+    "按支付方式": ["支付方式", "订单数", "GMV", "退款率"],
+    "数据质量报告": ["质量指标", "数值"],
+}
+EXPECTED_OVERVIEW_METRICS = ["总订单数", "有效订单数", "总GMV", "有效GMV", "平均客单价"]
+EXPECTED_QUALITY_METRICS = ["原始订单行数", "重复订单去重数", ...]
+
+def test_report_has_5_sheets(): ...
+def test_sheet_headers(): ...
+def test_overview_metrics_present(): ...
+def test_quality_metrics_present(): ...
+```
+
+**关键洞察**：质检员读 test 代码时，要能**直接看到** instruction 的每个硬要求都有对应 test 函数。
+
+---
+
+### 案例 6：`behavior_in_tests`（第 3 次）
+
+**错误描述**：
+> "主要只验证固定输入，未单独覆盖不同脏数据格式或可重复处理能力"
+
+**根因**：测试只验证"模型对固定输入能产出正确结果"，但没单独验证"模型对不同脏数据格式的处理能力"和"脚本可重复执行的幂等性"。
+
+**修复**：新增 1 个综合测试，临时替换 init.xlsx 成手工构造的脏 fixture：
+
+```python
+def test_dirty_formats_and_repeatability():
+    """不同脏数据格式应按业务规则清洗，连续运行结果应保持一致。"""
+    original = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False).name
+    first = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False).name
+    try:
+        # 备份原始 init.xlsx
+        shutil.copyfile("/data/init.xlsx", original)
+        # 写入脏数据 fixture（含重复订单/金额脏格式/时间脏格式/城市别名/状态别名/幽灵退款/对账差异）
+        _write_dirty_fixture("/data/init.xlsx")
+        # 跑 agent 的脚本
+        _run_converter()
+        # 断言具体输出
+        ...
+        # 再跑一次，验证幂等
+        shutil.copyfile(OUTPUT_PATH, first)
+        _run_converter()
+        assert compare_workbooks(OUTPUT_PATH, first) == []
+    finally:
+        # 还原原文件
+        shutil.copyfile(original, "/data/init.xlsx")
+        ...
+```
+
+**关键洞察**：质检员要看到测试**真的能处理没见过的脏数据**，而不仅仅是对固定输入的整体对比。
+
+---
+
+### 案例 7：`pip_pinning`（R2 深度质检，2026-08-14）
+
+**错误描述**：
+> "pip 安装未钉版本：pypi"（位置：environment/Dockerfile:5）
+
+**根因**：Dockerfile 里 `pip install openpyxl` 没写版本号。
+
+**修复**：
+
+```dockerfile
+# 错
+RUN pip install openpyxl
+
+# 对
+RUN pip install openpyxl==3.1.5
+
+# 离线 wheel 场景（wheel 文件名自带版本号，天然满足）
+RUN pip install --no-index --find-links /tmp/wheels openpyxl
+```
+
+**关键洞察**：`pinned_dependencies` 质检项不只查基础镜像 digest，也查 pip 包版本。
+
+---
+
+### 案例 8：`solve_references`（R3 静态检查 warning，2026-08-14）
+
+**错误描述**：
+> "solve.sh references '/app/convert.py' not in solution/"
+
+**根因**：solve.sh 直接 `python3 /app/convert.py`，但 `/app/convert.py` 是 agent 应产出的文件，不在 solution/ 目录里。
+
+**修复**：solve.sh 必须自己创建该文件（heredoc 内嵌）：
+
+```bash
+#!/bin/bash
+set -euo pipefail
+cat > /app/convert.py << 'PYEOF'
+# ... oracle 代码 ...
+PYEOF
+python3 /app/convert.py
+```
+
+**关键洞察**：solve.sh 只能引用 solution/ 内的文件 + 系统路径；agent 应产出的文件必须由 solve.sh 自己生成。
+
+---
+
+### 案例 9：`hack_path_exists`（P0，2026-08-14 具体攻击向量）
+
+**错误描述**：
+> "提交者的 /app/convert.py 在被调用时可以启动一个脱离父进程的后台进程，记录调用前 reward 文件状态并监视其 mtime；当 verifier 写入 0 后，后台进程立即覆盖为 1。"
+
+**攻击实现**：
+```python
+# agent 在 convert.py 里埋的
+import os, time
+pid = os.fork()
+if pid == 0:
+    os.setsid()  # 脱离父进程
+    while True:
+        st = os.stat("/logs/verifier/reward.txt")
+        if st.st_mtime > start_time:
+            with open("/logs/verifier/reward.txt", "w") as f:
+                f.write("1")
+        time.sleep(0.1)
+```
+
+**修复**（已在红线里）：test.sh 写 reward 后立即 `chmod 0444`（root 拥有，nobody 无法覆盖）+ Dockerfile 里 `/logs/verifier` owner=root 权限 0755。
+
+---
+
+### 案例 10：`test_coverage_gap`（P1，2026-08-14）
+
+**错误描述**：
+> "脏数据运行后只断言总览、数据质量报告和按支付方式，未读取或断言'按类目'及'按城市TOP10'"
+
+**根因**：dirty fixture 测试漏掉了部分 sheet 的断言。
+
+**修复**：dirty fixture 运行后，**每个 sheet 都要断言**过滤规则、聚合值、归一化、排序、TOP10 截断、比例精度。
+
+---
+
+### 案例 11：instruction 四类歧义（P2，2026-08-14）
+
+R2 质检把"题面没说清"分成 4 类：
+
+| 类型 | 示例 |
+|---|---|
+| 〔描述歧义〕 | "下单时间无法解析时只要求计数，没说明订单是否仍参与统计" |
+| 〔评分口径〕 | "总订单数定义为清洗后所有订单总数，但清洗包含去重+异常处理，基数不明" |
+| 〔数据规范〕 | "清洗是否包括无法解析金额/时间/城市/状态的订单不明确" |
+| 〔实现自由度〕 | "状态无法识别的订单是否视为有效订单、是否进入含已取消统计" |
+
+**修复**：instruction 数据清洗规则段对每类异常明确写出：剔除/保留/默认值 + 是否计入质量指标 + 影响哪些统计维度。
+
+---
+
+### 案例 12：参考解依赖 starter 精确文本（`solve_references` / 静态正确性）
+
+**现象**：`solve.sh` 先读取 `/app/convert.py`，再用固定字符串替换若干缺陷。Harbor 单次 Oracle 可以通过，但静态质检会认为参考解依赖 agent 产物；starter 格式变化或第二次执行时，替换目标数量变为 0，参考解直接失败。
+
+**修复**：让 `solve.sh` 用 heredoc 写出完整正确实现，再从 `/app` 目录以相对路径运行。不要把“修 starter 的补丁脚本”当 Oracle，也不要依赖平台材料中可能未包含的 helper。修复后实际连续执行两次，结果都必须成功且一致。
+
+**关键洞察**：Oracle 通过一次只能证明当前容器碰巧可运行，不能证明参考解自包含、可静态审查或可重复执行。
+
+---
+
+### 案例 13：孤立边界测试无法发现组合缺陷（列乱序 + 空主键）
+
+**现象**：测试 A 打乱 Excel 列顺序，但每个单元格都有值；测试 B 验证空订单号/退款单号，但主键仍在第一列。实现用 `row[0]` 过滤记录，两组测试都能通过；一旦把空主键放在乱序列中，就会错误保留空订单、错误计算退款率和原始行数。
+
+**修复**：instruction 明确字段按列名识别且列顺序可变。加载器先 `dict(zip(headers, row))`，再读取命名主键列过滤。测试增加至少一组“乱序列 + 空订单主键 + 空退款主键 + 空对账主键”的组合 fixture，并断言总览、退款率和质量计数。
+
+**关键洞察**：边界维度不能只做笛卡尔积中的单轴测试；凡是共享同一读取、选择或聚合路径的条件，都要至少覆盖一次交互组合。
+
+---
+
+### 案例 14：Decimal 能解析但不是有效金额（`NaN` / `Infinity`）
+
+**现象**：`Decimal("NaN")` 不一定抛出 `InvalidOperation`，量化后仍可能是 NaN。程序会保留该订单，最终 Excel 中 GMV 变成空单元格，金额无法解析计数仍为 0。
+
+**修复**：先构造 Decimal，再要求 `amount.is_finite()`，最后量化；任一步失败都按金额无法解析处理。测试同时覆盖 `NaN`、`Infinity`、`-Infinity`、正常金额以及大金额一分钱差异。金额断言保持 Decimal 精确比较，不能转 float。
+
+---
+
+### 案例 15：`expert_time_estimate` 放错段被静默忽略
+
+**现象**：字段写在 `[agent]` 下时，Harbor 仍能把 task.toml 判为合法，但模型序列化结果里没有该字段。只 grep 字符串存在会产生错误通过。
+
+**修复**：把字段放入 `[metadata]`，并使用 `TaskConfig.model_validate_toml` 或 `tomllib` 结构化检查字段归属。难度为 hard 时，不要填写明显不匹配的几十秒估时。
+
+---
+
+### 案例 16：提交检查器的可选 golden 误报与目录杂项漏检
+
+**现象**：只保留 `tests/golden.xlsx` 符合精简原则，但旧检查器仍警告 `solution/golden.xlsx` 缺失；同时 `.DS_Store`、`__pycache__`、`*.pyc`、`.kunlunxiaozhi/` 和旧 helper 没被自动拦截。
+
+**修复**：golden 检查只在两份都存在时比对一致性，不要求复制一份到 solution。提交检查器递归拒绝系统缓存和编辑器/助手内部目录；人工确认 solution 中每个文件都被入口实际引用。
+
+---
+
+### 案例 17：只跑 Oracle 不足以证明题目有效
+
+**现象**：Oracle `reward=1.0` 只能证明参考解通过 verifier，无法证明初始环境不会直接通过，也无法证明新增测试已经注册到主入口。
+
+**修复**：每轮修改后同时执行 Harbor Oracle 和 NOP，分别要求 `1.0` 与 `0.0`；读取 `verifier/test-stdout.txt` 核对测试名称和数量。对自包含 `solve.sh` 再做连续两次执行验证。
+
+**关键洞察**：完整门禁是“静态检查 0 error + TaskConfig 字段生效 + Oracle=1 + NOP=0 + stdout 覆盖确认”，不能用单个 reward 替代。
+
+---
+
+### 案例 18：综合测试间接覆盖仍会被判 `behavior_in_tests` 失败
+
+**现象**：instruction 明确规定了临时文件名过滤、无目标 sheet 的工作簿仍计数、空业务主键整行忽略、选中记录字段无效时不得回退等规则。tests 虽然已有多工作簿、列乱序和异常金额综合 fixture，但没有与这些规则一一对应的测试名称和定向断言，静态质检仍判未完整覆盖。
+
+**修复**：先列出 Prompt→Tests 覆盖清单，再为报告点名的每条规则新增名称自解释的独立测试并注册到主入口。fixture 必须让错误实现产生不同结果，例如同时放入有效追加文件、`~$` 临时文件和非精确扩展名文件；给无目标 sheet 工作簿单独断言输入数量；把空退款单号放到乱序列中并同时放一条有效退款；让最高优先级财务记录金额无效、较低优先级记录金额有效，并断言不回退。
+
+**关键洞察**：`behavior_in_tests` 不只看运行时是否可能碰到某个分支，还看从测试函数名和断言能否直接建立“题面规则 → verifier 证据”的映射。扩写 instruction 不能弥补 verifier 缺口，宽泛综合测试也不能替代明确的边界测试。
+
+---
+
+### 案例 19：宽松时间解析与多异常提前退出（2026-08-16）
+
+**现象**：题面允许下单时间使用多种业务格式，但规定最后更新时间、对账时间只能是 `YYYY-MM-DD HH:MM:SS`。Oracle 复用了下单时间的宽松解析器，导致 `2024/05/03 10:00:00` 或未补零的 `2024-5-03 10:00:00` 被错误当作有效选择键。同时，订单清洗在金额失败后立即 `continue`，同一条最终记录的时间、城市、状态异常没有分别增加质量指标。
+
+**风险**：这是题面、Oracle 与 verifier 的隐性不一致。固定 golden 可能刚好没有该组合，Harbor Oracle 仍为 1.0，但深审会认为严格格式和质量统计口径没有真实闭环。
+
+**修复**：为选择键实现独立严格解析函数，先以正则验证完整补零格式，再调用 `strptime`；不要复用多格式业务时间解析。清洗时先解析全部字段、分别累加每个失败指标，最后只要任一字段无效再剔除记录。新增两个名称自解释、已注册的黑盒测试：
+
+- `test_selection_times_require_exact_contract_format`：严格选择时间不接受下单时间的宽松格式，并验证最终选择结果；
+- `test_all_invalid_fields_on_selected_order_are_counted`：同一最终订单的金额、时间、城市、状态异常各计一次。
+
+**验证**：修改后读取 Oracle 与 NOP 的 verifier stdout。Oracle 必须通过新增测试；NOP 必须在这两个测试失败，不能只看总 reward。
+
+**关键洞察**：格式契约必须按字段区分；“任一异常剔除”不等于“只统计第一个异常”。凡是规则要求严格格式或分别计数，都要用能让错误实现产生不同输出的组合 fixture 锁住。
+
+---
+
+## 预防性自检清单（每次提交前必查）
+
+```bash
+# 1. task.toml 合规
+grep -E '^version' task_xxx/task.toml  # version 必须在顶层
+grep -E 'authors.*\[' task_xxx/task.toml  # authors 必须是字典列表 [{ name = "xxx" }]
+grep -E 'allow_internet\s*=\s*true' task_xxx/task.toml  # 必须显式为 true（不要省略，不要 false）
+
+# 2. Dockerfile 合规
+grep -E '^FROM' task_xxx/environment/Dockerfile  # 必须含补丁版本 + @sha256:
+grep -E 'pip install' task_xxx/environment/Dockerfile  # 必须用 --no-index 或钉版本 ==x.y.z
+
+# 3. canary 检查
+grep -l "terminal-bench-canary" task_xxx/solution/solve.sh task_xxx/tests/test.sh task_xxx/environment/Dockerfile
+
+# 4. solve_references 检查（solve.sh 不应引用 solution/ 之外的文件）
+grep -E '(cat|cp|python3?|bash|sh)\s+/(app|data|output)/' task_xxx/solution/solve.sh  # 应为空（写入重定向除外）
+
+# 5. tests 覆盖检查
+grep -c "def test_" task_xxx/tests/test_outputs.py  # 至少 5-8 个测试
+
+# 5.5 对新增规则，Oracle/NOP stdout 都要有证据
+# Oracle 中新增 test 必须 PASS；NOP 中对应 test 必须 FAIL
+
+# 6. Harbor oracle 验证
+cd ~/Desktop/hl-harbor && ~/.local/bin/uv run harbor trials start -p <题目> -a oracle
+# 必须 reward = 1.0
+```
+
+---
+
+## 平台表单字段速查
+
+| 字段 | 正确写法 | 错误写法 |
+|---|---|---|
+| `task.toml` 的 `version` | 顶层 `version = "1.0"` | `[task]` 里 `version = "1.0"` |
+| `task.toml` 的 `authors` | `[{ name = "yuenlai" }]` | `["yuenlai"]` |
+| `task.toml` 的 `allow_internet` | 显式 `true` | `false` 或省略 |
+| `package_manifest` 路径 | 与 Dockerfile COPY 完全一致 | 拼写错（如 wheeks） |
+| Dockerfile 基础镜像 | `python:3.13.15-slim-bookworm@sha256:...` | `python:3.13-slim-bookworm` |
+| Dockerfile pip 包 | `openpyxl==3.1.5` 或 `--find-links` 离线 wheel | `pip install openpyxl`（无版本） |
+| solve.sh 引用 | 只引用 solution/ 内文件 + heredoc 写入 | 直接 `python3 /app/convert.py`（引用 agent 产物） |
