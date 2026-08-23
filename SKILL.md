@@ -15,7 +15,9 @@ description: Talents AI 平台 General coding / Env Zero 出题助手。基于 T
 
 ---
 
-## 启动新题：需要用户确认 4 个输入
+## 启动新题：先查缓存，再确认 4 个输入
+
+推荐方向、创建题目或扩写候选前，必须先读 `references/task_cache.md`，运行 `scripts/task_cache.py sync` 更新历史题缓存，并为每个候选建立概念 profile 后运行 `check`。`BLOCK` 候选不得推荐；`REVIEW` 候选须人工比较业务对象、故障机制、主要解题路径和输出，不得仅靠改名、换行业或换文件格式判为新题。自动 `PASS` 也不能替代人工复核。
 
 接收用户出题请求时，收集以下 4 项：
 
@@ -67,6 +69,8 @@ description: Talents AI 平台 General coding / Env Zero 出题助手。基于 T
 - 高风险边界组合（题面明确规则，测试用反例验证，不能作为隐藏要求）
 
 **关键**：方案必须考虑 **Agentic 特征**——是否要求 agent 探索环境 / 多步交互 / 处理异常。如果一次就能写完脚本，难度会被评为 L0。
+
+每个方案在展示给用户前都必须完成缓存查重，并在方案中列出最相近历史题、自动分数和实质差异。批量候选除历史缓存外还要彼此横向比较；存在 `REVIEW` 或 `BLOCK` 未处理项时，不进入数据生成。
 
 ### Step 2: 数据生成（分两类场景）
 
@@ -208,6 +212,7 @@ task_xxx/
 - [ ] 扫描批量模板信号：连续编号、统一句式、仅替换日期/项目名、同尺寸填充文件占比过高时，提交前必须重做数据
 - [ ] `instruction.md` 和四件套中没有 AI 产品名、内部评测术语、虚构个人经历或跨题复用的段落模板
 - [ ] 最终版 instruction 已重新逐句扫描，行为覆盖矩阵为零缺口；verifier stdout 能找到矩阵中全部测试名称，逐项反证均有实际失败记录
+- [ ] 使用最终概念 profile 重新查重并注册为 `submitted`；缓存输出不存在未处理的 `REVIEW` / `BLOCK`
 - [ ] 已用最终文件哈希、Oracle stdout 与反证 JSONL 运行 `scripts/check_behavior_coverage.py`，退出码为 0
 - [ ] 交付说明报告“原子行为总数 / 已映射测试数 / 已完成反证数”，三者必须相等；不能只报告测试总数或 Harbor reward
 
@@ -229,9 +234,11 @@ cd ~/Desktop/hl-harbor
 
 NOP 必须 `reward = 0.0`，否则说明 starter/初始环境无需修复即可通过，或 verifier 存在错误放行。两项任一不满足都不得进入下一环节。还要读取 Oracle 和 NOP trial 的 `verifier/test-stdout.txt`，逐个核对行为覆盖矩阵中的测试名称确实执行且 Oracle 通过。NOP 只用于证明初始环境整体不能通过；某个行为在 NOP 中通过并不自动说明测试无效，因为初始实现可能已经具备该能力。每个行为测试的区分力必须由前述隔离反证单独证明。
 
+题面、环境和主要验收行为冻结后，使用设计阶段同一份并已同步更新的概念 profile 运行 `scripts/task_cache.py register --status frozen`。注册前会再次查重；未处理的 `REVIEW`/`BLOCK` 不得通过参数静默绕过。只有用户明确接受相似项时，才可用 `--override-reason` 写入具体原因。
+
 ### Step 5: 撰写平台四件套（自然、可信的终稿）
 
-当用户要求生成、整理、发送或在 TalentsAI 页面填写这 4 段正文时，必须先读 `references/platform_four_fields.md`。该文档规定字段映射、原文提取、网页长文本分段输入、逐项精确校验、保存边界和失败恢复。
+当用户要求生成、整理、发送或在 TalentsAI 页面填写这 4 段正文时，必须先读 `references/platform_four_fields.md`。该文档规定题目类型选择、字段映射、原文提取、网页长文本分段输入、逐项精确校验、保存边界和失败恢复。网页填写默认同时包含“题目标签选择”中的任务类型：以 `submission_notes.md` 顶部确认的完整类型为准，在页面选项中精确匹配并选择，无需用户另行提醒。
 
 直接产出 `submission_notes.md`。文件首行记录用户确认的唯一主类型，随后包含 4 段正文，每段 ≥ 100 字：
 
@@ -251,7 +258,7 @@ NOP 必须 `reward = 0.0`，否则说明 starter/初始环境无需修复即可�
 - 不出现模型、解题代理、初始程序、验收器、参考答案运行方式等内部工作流话术；只说业务问题、环境选择、判定标准和实现取舍
 - 同批多题完成后横向阅读四件套，若段落开头、论证顺序、句式或收尾相似，必须按各题真实差异重新组织
 - 每段 ≥100 字仍是平台格式要求，但不能靠口语填充、虚构细节或同义反复凑字数
-- 分类行是提交记录，不属于平台四件套正文；填写网页时不要把它粘贴进任何一个文本字段
+- 分类行是提交记录，不属于平台四件套正文；填写网页时不要把它粘贴进任何一个文本字段，而要用于选择“题目标签选择”中的任务类型
 - 交付时明确列出每个题目目录及其完整类型。多题时使用“题目 / 类型”对照表，不能只在过程消息中提及
 - 交付时同时报告每题的行为覆盖结果，格式至少包含“原子行为 N 项，测试映射 N/N，逐项反证 N/N”；没有真实运行证据时不得写“全部覆盖”
 
@@ -380,6 +387,7 @@ cd ~/Desktop/hl-harbor && ~/.local/bin/uv run harbor trials start -p <题目路�
 - `references/authenticity.md` — 面向提交产物的真实性、自然表达、去模板化和生成数据门禁；创建题目或写四件套时必读
 - `references/platform_four_fields.md` — 生成或在 TalentsAI 页面填写 Prompt、环境思路、测试思路、参考解思路时必读
 - `references/task_categories.md` — 51 个题目类型及选择、确认、记录规则；推荐方向或创建新题前必读
+- `references/task_cache.md` — 推荐新题、冻结题面和最终交付时的持久化查重流程
 
 ## Scripts
 
@@ -389,3 +397,4 @@ cd ~/Desktop/hl-harbor && ~/.local/bin/uv run harbor trials start -p <题目路�
 - `scripts/check_submission.py` — 提交前红线检查（扫 task.toml/Dockerfile/tests 是否合规）
 - `scripts/check_behavior_coverage.py` — 审计最终题面哈希、原子行为矩阵、测试发现、Oracle stdout 和逐项反证证据
 - `scripts/check_authenticity.py` — 扫描内部术语、未经确认的个人经历、模板化措辞、跨题重复和单模板大规模数据生成风险；支持一次传入多个题目目录
+- `scripts/task_cache.py` — 持久化历史题概念指纹；在推荐前同步/查重，在冻结和交付时注册
