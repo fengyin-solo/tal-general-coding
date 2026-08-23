@@ -68,14 +68,14 @@ python3 scripts/task_cache.py check \
 
 ```bash
 python3 scripts/task_cache.py register \
-  --task-dir /absolute/path/to/task_xxx \
-  --profile /tmp/task_xxx-concept.json \
+  --task-dir /absolute/path/to/draft_task_<slug> \
+  --profile /tmp/draft_task-concept.json \
   --status frozen
 ```
 
 注册会再次查重。`REVIEW` 或 `BLOCK` 默认拒绝写入。只有用户看过相似项并明确接受时，才可使用 `--override-reason "用户确认的具体理由"`；理由会保存在缓存中。不能用“应该没问题”“名称不同”等笼统文字绕过。
 
-最终交付前再执行一次相同命令，将 `--status` 改为 `submitted`。同一路径会更新，不产生重复条目。题面或 profile 的核心机制发生变化时，必须重新检查和注册。
+最终交付前，只有在用户认领并明确提供正式项目编号后，才执行相同命令并增加 `--status submitted --project-id <用户提供的编号>`。没有该参数时脚本拒绝写入 `submitted`；不会从目录名或缓存序号推断编号。同一路径会更新，不产生重复条目。题面或 profile 的核心机制发生变化时，必须重新检查和注册。
 
 ## 人工判定重点
 

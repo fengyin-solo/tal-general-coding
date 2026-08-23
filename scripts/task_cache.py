@@ -224,13 +224,16 @@ def entry_id(task_path: str) -> str:
     return hashlib.sha256(task_path.encode("utf-8")).hexdigest()[:20]
 
 
-def make_entry(task_dir: Path, profile: dict, content_sha256: str, status: str) -> dict:
+def make_entry(task_dir: Path, profile: dict, content_sha256: str, status: str, project_id: str | None = None) -> dict:
     resolved = str(task_dir.expanduser().resolve())
-    return {
+    entry = {
         "id": entry_id(resolved), "task_path": resolved, "task_name": task_dir.name,
         "status": status, "content_sha256": content_sha256, "profile": profile,
         "registered_at": now_iso(),
     }
+    if project_id:
+        entry["project_id"] = project_id.strip()
+    return entry
 
 
 def upsert(cache: dict, entry: dict) -> bool:
@@ -334,6 +337,18 @@ def command_check(args) -> int:
 
 def command_register(args) -> int:
     task_dir = args.task_dir.expanduser().resolve()
+    project_id = args.project_id.strip() if args.project_id else None
+    if args.status == "submitted" and not project_id:
+        raise ValueError("status=submitted 必须提供用户明确给出的 --project-id；草稿不得登记为正式提交")
+    if project_id and project_id.lower().startswith(("draft_", "draft-", "placeholder")):
+        raise ValueError("--project-id 不能使用草稿或占位名称")
+    task_toml = task_dir / "task.toml"
+    if project_id and task_toml.is_file():
+        text = task_toml.read_text(encoding="utf-8", errors="replace")
+        section = re.search(r"(?ms)^\[metadata\]\s*(.*?)(?=^\[|\Z)", text)
+        declared = re.search(r"(?m)^project_id\s*=\s*[\"']([^\"']+)[\"']\s*$", section.group(1)) if section else None
+        if declared and declared.group(1).strip() != project_id:
+            raise ValueError("--project-id 与 task.toml [metadata].project_id 不一致")
     _, digest = read_task_profile(task_dir)
     profile = load_profile(args.profile)
     with CacheLock(args.cache):
@@ -343,7 +358,7 @@ def command_register(args) -> int:
         if outcome and not args.override_reason:
             print("NOT REGISTERED: 使用 --override-reason 记录用户明确接受相似性的原因，或先重设计。")
             return outcome
-        entry = make_entry(task_dir, profile, digest, args.status)
+        entry = make_entry(task_dir, profile, digest, args.status, project_id)
         if args.override_reason:
             entry["similarity_override_reason"] = args.override_reason.strip()
         upsert(cache, entry)
@@ -383,6 +398,7 @@ def build_parser() -> argparse.ArgumentParser:
     register.add_argument("--task-dir", type=Path, required=True)
     register.add_argument("--profile", type=Path, required=True)
     register.add_argument("--status", default="frozen")
+    register.add_argument("--project-id", help="用户认领后提供的正式项目编号；status=submitted 时必填")
     register.add_argument("--override-reason", help="仅记录用户明确接受相似题的具体原因")
     add_threshold_args(register)
     register.set_defaults(func=command_register)

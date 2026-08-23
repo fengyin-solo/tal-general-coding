@@ -5,6 +5,26 @@ description: Talents AI 平台 General coding / Env Zero 出题助手。基于 T
 
 # Talents General Coding 出题助手
 
+## 执行方式：阶段门禁优先
+
+本 skill 不是阅读后凭记忆执行的规则清单。所有出题任务必须按 `design -> contract -> evidence -> final` 四个阶段推进，并使用 `scripts/task_quality_gate.py` 作为唯一最终门禁。详细命令和硬失败规则见 `references/quality_gate.md`。
+
+- `design`：确认场景、难度、数据方案、合法题型和相似题结果。
+- `contract`：冻结 instruction、测试范围和 Prompt/Tests 双向授权矩阵，并运行 `contract_audit.py`。
+- `evidence`：无缓存构建、Oracle、NOP、逐项反证、独立输出证据和实际数据画像。
+- `final`：清理目录、核对最终哈希、运行完整门禁并生成目录外 manifest。
+
+只有终端输出 `QUALITY_GATE_PASSED: stage=final` 才能报告题目完成。`--skip-behavior-coverage` 仅允许设计/契约中间态，不能作为最终检查。任何题面、环境、solution、tests 或 verifier 改动都会使旧 evidence 失效，必须从 evidence 阶段重跑。
+
+## 项目编号规则：先用草稿名，认领后再登记
+
+生成题目时**不得自行生成正式项目编号**。禁止猜测、编造、递增、随机生成或从日期、目录名、缓存序号推导编号，也不能把草稿目录名当成项目编号提交。
+
+- 用户尚未认领题目时，只使用用户指定的目录，或使用不含正式编号的临时目录名，例如 `draft_task_scheduler_recovery`；此时题目只能处于草稿/冻结前状态。
+- 不得在 `task.toml`、`submission_notes.md`、缓存的 `submitted` 条目或最终交付说明中填写占位编号。需要保存草稿身份时使用 `draft_name` 或目录路径，不要伪造 `project_id`。
+- 用户认领后，由用户明确提供正式编号。只有该编号才可写入元数据、最终 manifest、缓存 `submitted` 状态和交付说明；所有位置必须逐字一致。
+- 用户没有提供正式编号时，可以完成 `design`、`contract` 和必要的 `evidence` 中间验证，但必须停止为待认领草稿，不能运行或报告正式 `final` 通过。
+
 ## Overview
 
 这个 skill 帮助用户在 Talents AI 平台出 **General coding（Env Zero）** 题目，基于 **Terminal-Bench 2.0 / Harbor 标准**。核心目标是设计能难倒当前大模型的"真实故障现场 / 复杂部署场景 / 多源脏数据处理"任务，评估 LLM Agent 在受限 Linux 终端下的操作能力。
@@ -105,7 +125,7 @@ description: Talents AI 平台 General coding / Env Zero 出题助手。基于 T
 生成完整 5 个标准文件：
 
 ```
-task_xxx/
+ draft_task_<slug>/
 ├── task.toml                     # 元数据
 ├── instruction.md                # 手写风格 prompt
 ├── environment/
@@ -287,7 +307,7 @@ task_xxx/
 
 ```bash
 cd ~/Desktop/hl-harbor
-~/.local/bin/uv run harbor trials start -p /Users/fengyin/项目/TalentsAI/generalCoding/task_xxx -a oracle
+~/.local/bin/uv run harbor trials start -p /Users/fengyin/项目/TalentsAI/generalCoding/draft_task_<slug> -a oracle
 ```
 
 Oracle 必须 `reward = 1.0`。随后使用同一路径执行：
@@ -299,7 +319,9 @@ cd ~/Desktop/hl-harbor
 
 NOP 必须 `reward = 0.0`，否则说明 starter/初始环境无需修复即可通过，或 verifier 存在错误放行。两项任一不满足都不得进入下一环节。还要读取 Oracle 和 NOP trial 的 `verifier/test-stdout.txt`，逐个核对行为覆盖矩阵中的测试名称确实执行且 Oracle 通过。NOP 只用于证明初始环境整体不能通过；某个行为在 NOP 中通过并不自动说明测试无效，因为初始实现可能已经具备该能力。每个行为测试的区分力必须由前述隔离反证单独证明。
 
-题面、环境和主要验收行为冻结后，使用设计阶段同一份并已同步更新的概念 profile 运行 `scripts/task_cache.py register --status frozen`。注册前会再次查重；未处理的 `REVIEW`/`BLOCK` 不得通过参数静默绕过。只有用户明确接受相似项时，才可用 `--override-reason` 写入具体原因。
+题面、环境和主要验收行为冻结后，使用设计阶段同一份并已同步更新的概念 profile 运行 `scripts/task_cache.py register --status frozen`。注册前会再次查重；未处理的 `REVIEW`/`BLOCK` 不得通过参数静默绕过。只有用户明确接受相似项时，才可用 `--override-reason` 写入具体原因。此时仍不填写正式项目编号。
+
+用户认领并提供正式编号后，先由用户自行将该编号写入约定元数据，再使用 `task_quality_gate.py --project-id <用户提供的编号> --stage final` 和 `task_cache.py register --status submitted --project-id <同一编号>` 完成正式登记。不得把目录名中的数字作为编号参数。
 
 ### Step 5: 撰写平台四件套（自然、可信的终稿）
 
@@ -332,14 +354,29 @@ NOP 必须 `reward = 0.0`，否则说明 starter/初始环境无需修复即可�
 只清理和检查当前项目目录，不创建或检查压缩包：
 
 ```bash
-cd /Users/fengyin/项目/TalentsAI/generalCoding/task_xxx
+cd /Users/fengyin/项目/TalentsAI/generalCoding/draft_task_<slug>
 find . -name ".DS_Store" -o -name "__pycache__" -o -name "*.pyc"
 python3 /path/to/tal-general-coding/scripts/check_submission.py . \
-  --coverage-matrix /tmp/task_xxx-coverage-matrix.json \
+  --coverage-matrix /tmp/draft_task-coverage-matrix.json \
   --oracle-stdout /path/to/oracle/verifier/test-stdout.txt \
-  --mutation-evidence /tmp/task_xxx-mutation-evidence.jsonl
+  --mutation-evidence /tmp/draft_task-mutation-evidence.jsonl
 python3 /path/to/tal-general-coding/scripts/check_authenticity.py .
 ```
+
+最终清理后必须再运行统一门禁；不能只运行旧的静态检查：
+
+```bash
+python3 /path/to/tal-general-coding/scripts/task_quality_gate.py . \
+  --stage final \
+  --coverage-matrix /tmp/draft_task-coverage-matrix.json \
+  --oracle-stdout /path/to/oracle/verifier/test-stdout.txt \
+  --mutation-evidence /tmp/draft_task-mutation-evidence.jsonl \
+  --manifest /tmp/draft_task-final-manifest.json \
+  --dataset-root /tmp/draft_task-generated-data \
+  --dataset-profile /tmp/draft_task-dataset-profile.json
+```
+
+门禁会硬失败于系统残留文件、内部故障注入、缺少证据、未锁定最终哈希和未经授权的测试断言。只有 `QUALITY_GATE_PASSED: stage=final` 才能交付。
 
 **默认验收边界**：
 
@@ -370,14 +407,16 @@ python3 /path/to/tal-general-coding/scripts/check_authenticity.py .
 
 1. 解析质检报告，定位 fail 项
 2. 区分**本地能改**和**平台侧要改**的问题
-3. 将报告点名的每条缺失行为拆成独立测试函数或稳定参数化 case，并确认名称/ID 直接表达该规则、已加入主入口；不能只扩写题面或依赖其它综合 fixture 的间接覆盖
-4. 同时反向审计报告点名测试及全部相邻测试：列出 fixture、注入方式和每个断言的题面依据。无依据的实现细节优先删除或收窄；确有业务价值时才补成实现无关的公开契约，不能把测试钩子或私有命名补进题面
-5. 不只修报告点名项：按最终 instruction 重建完整行为覆盖矩阵，并用 `references/behavior_coverage_catalog.md` 扫描同类规则和相邻分支，再按“跨场景覆盖门禁”的九类维度重扫语法作用域、枚举能力、初始基线、特殊形态、解析失败副作用和关键交互组合；结构化输出额外按对象集合、结构定义、运行时数据和序列化外观四层扫描
-6. 修本地文件，并在隔离副本中逐项执行真实变异，保存每项独立失败输出及变异 SHA-256；NOP、starter 整体输出和重复日志不得登记为反证，映射测试未失败的继续修到有效
-7. 核对 `submission_notes.md` 的分类仍是用户确认的唯一合法类型；带覆盖参数运行 `scripts/check_submission.py`，再运行 `scripts/check_authenticity.py`；批量修题时将全部题目目录一次传给真实性扫描器，再用 Harbor 的 `TaskConfig.model_validate_toml` 确认 metadata 字段没有被静默丢弃
-8. 重新跑 Harbor Oracle（reward=1.0）和 NOP（reward=0.0）
-9. 核对最终 Oracle/NOP 的 task checksum 或题目内容哈希相同；不同说明两次验证不是同一份交付物，清理后全部重跑
-10. 读取 verifier stdout，按覆盖矩阵逐项核对测试名称、执行状态和断言结果，确认零缺口后再报告实际运行结论
+3. 把这次修复视为一次完整版本变更，不得为了消除单个 fail 而关闭、削弱、跳过或悄悄改变其它规则；修复前先记录当前阶段、题目内容哈希、已知门禁结果和受影响的行为范围
+4. 将报告点名的每条缺失行为拆成独立测试函数或稳定参数化 case，并确认名称/ID 直接表达该规则、已加入主入口；不能只扩写题面或依赖其它综合 fixture 的间接覆盖
+5. 同时反向审计报告点名测试及全部相邻测试：列出 fixture、注入方式和每个断言的题面依据。无依据的实现细节优先删除或收窄；确有业务价值时才补成实现无关的公开契约，不能把测试钩子或私有命名补进题面
+6. 不只修报告点名项：按最终 instruction 重建完整行为覆盖矩阵，并用 `references/behavior_coverage_catalog.md` 扫描同类规则和相邻分支，再按“跨场景覆盖门禁”的九类维度重扫语法作用域、枚举能力、初始基线、特殊形态、解析失败副作用和关键交互组合；结构化输出额外按对象集合、结构定义、运行时数据和序列化外观四层扫描
+7. 修本地文件，并在隔离副本中逐项执行真实变异，保存每项独立失败输出及变异 SHA-256；NOP、starter 整体输出和重复日志不得登记为反证，映射测试未失败的继续修到有效
+8. 核对 `submission_notes.md` 的分类仍是用户确认的唯一合法类型；带覆盖参数运行 `scripts/check_submission.py`，再运行 `scripts/check_authenticity.py`；批量修题时将全部题目目录一次传给真实性扫描器，再用 Harbor 的 `TaskConfig.model_validate_toml` 确认 metadata 字段没有被静默丢弃
+9. 重新跑 Harbor Oracle（reward=1.0）和 NOP（reward=0.0）
+10. 核对最终 Oracle/NOP 的 task checksum 或题目内容哈希相同；不同说明两次验证不是同一份交付物，清理后全部重跑
+11. 读取 verifier stdout，按覆盖矩阵逐项核对测试名称、执行状态和断言结果，确认零缺口、零新增隐藏断言和零新增静态红线后再报告实际运行结论
+12. 修复循环结束后必须从受影响的最早阶段重跑 `design -> contract -> evidence -> final`；即使只改了一个质检点，也必须运行 `scripts/task_quality_gate.py --stage final` 并生成目录外 manifest。没有 `QUALITY_GATE_PASSED: stage=final`，或任一旧规则出现新的 fail，不得回填完成或提交。
 
 历史 fail 修复对照见 `references/quality_check_history.md` 和 `references/r1_r3_deep_review.md`。
 
@@ -459,6 +498,7 @@ cd ~/Desktop/hl-harbor && ~/.local/bin/uv run harbor trials start -p <题目路�
 - `references/platform_four_fields.md` — 生成或在 TalentsAI 页面填写 Prompt、环境思路、测试思路、参考解思路时必读
 - `references/task_categories.md` — 51 个题目类型及选择、确认、记录规则；推荐方向或创建新题前必读
 - `references/task_cache.md` — 推荐新题、冻结题面和最终交付时的持久化查重流程
+- `references/quality_gate.md` — design/contract/evidence/final 阶段、证据目录和硬失败规则
 
 ## Scripts
 
@@ -469,3 +509,6 @@ cd ~/Desktop/hl-harbor && ~/.local/bin/uv run harbor trials start -p <题目路�
 - `scripts/check_behavior_coverage.py` — 审计最终题面哈希、原子行为矩阵、测试发现、Oracle stdout 和逐项反证证据
 - `scripts/check_authenticity.py` — 扫描内部术语、未经确认的个人经历、模板化措辞、跨题重复和单模板大规模数据生成风险；支持一次传入多个题目目录
 - `scripts/task_cache.py` — 持久化历史题概念指纹；在推荐前同步/查重，在冻结和交付时注册
+- `scripts/task_quality_gate.py` — 分阶段执行静态红线、隐藏注入扫描、行为证据检查和最终 manifest
+- `scripts/contract_audit.py` — 对 instruction、tests 和 coverage matrix 做双向语义形状审计
+- `scripts/dataset_profile.py` — 对实际生成目录统计重复率、模板化、命名连续性、文件分布和来源说明
