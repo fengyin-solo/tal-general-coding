@@ -5,510 +5,180 @@ description: Talents AI 平台 General coding / Env Zero 出题助手。基于 T
 
 # Talents General Coding 出题助手
 
-## 执行方式：阶段门禁优先
+给 Talents AI 平台出 **General coding（Env Zero）** 题，基于 **Terminal-Bench 2.0 / Harbor 标准**。目标是设计能难倒当前大模型的真实任务——故障现场、复杂部署、多源脏数据处理——评估 LLM Agent 在受限 Linux 终端下的操作能力。
 
-本 skill 不是阅读后凭记忆执行的规则清单。所有出题任务必须按 `design -> contract -> evidence -> final` 四个阶段推进，并使用 `scripts/task_quality_gate.py` 作为唯一最终门禁。详细命令和硬失败规则见 `references/quality_gate.md`。
+- **结算**：L1=600 / L2=700 / **L3-L4=800 元**（难度与金额绑定）
+- **时效**：领题后 **96 小时内必须提交**
+- **完成判据**：终端输出 `QUALITY_GATE_PASSED: stage=final`。其它任何形式的「应该没问题」都不算完成
 
-- `design`：确认场景、难度、数据方案、合法题型和相似题结果。
-- `contract`：冻结 instruction、测试范围和 Prompt/Tests 双向授权矩阵，并运行 `contract_audit.py`。
-- `evidence`：无缓存构建、Oracle、NOP、逐项反证、独立输出证据和实际数据画像。
-- `final`：清理目录、核对最终哈希、运行完整门禁并生成目录外 manifest。
-
-只有终端输出 `QUALITY_GATE_PASSED: stage=final` 才能报告题目完成。`--skip-behavior-coverage` 仅允许设计/契约中间态，不能作为最终检查。任何题面、环境、solution、tests 或 verifier 改动都会使旧 evidence 失效，必须从 evidence 阶段重跑。
-
-## 项目编号规则：先用草稿名，认领后再登记
-
-生成题目时**不得自行生成正式项目编号**。禁止猜测、编造、递增、随机生成或从日期、目录名、缓存序号推导编号，也不能把草稿目录名当成项目编号提交。
-
-- 用户尚未认领题目时，只使用用户指定的目录，或使用不含正式编号的临时目录名，例如 `draft_task_scheduler_recovery`；此时题目只能处于草稿/冻结前状态。
-- 不得在 `task.toml`、`submission_notes.md`、缓存的 `submitted` 条目或最终交付说明中填写占位编号。需要保存草稿身份时使用 `draft_name` 或目录路径，不要伪造 `project_id`。
-- 用户认领后，由用户明确提供正式编号。只有该编号才可写入元数据、最终 manifest、缓存 `submitted` 状态和交付说明；所有位置必须逐字一致。
-- 用户没有提供正式编号时，可以完成 `design`、`contract` 和必要的 `evidence` 中间验证，但必须停止为待认领草稿，不能运行或报告正式 `final` 通过。
-
-## Overview
-
-这个 skill 帮助用户在 Talents AI 平台出 **General coding（Env Zero）** 题目，基于 **Terminal-Bench 2.0 / Harbor 标准**。核心目标是设计能难倒当前大模型的"真实故障现场 / 复杂部署场景 / 多源脏数据处理"任务，评估 LLM Agent 在受限 Linux 终端下的操作能力。
-
-**结算规则**：L1=600 / L2=700 / L3-L4=800 元，难度与金额绑定。
-
-**关键时效**：领题后 **96 小时内必须提交**。
-
----
-
-## 启动新题：先查缓存，再确认 4 个输入
-
-推荐方向、创建题目或扩写候选前，必须先读 `references/task_cache.md`，运行 `scripts/task_cache.py sync` 更新历史题缓存，并为每个候选建立概念 profile 后运行 `check`。`BLOCK` 候选不得推荐；`REVIEW` 候选须人工比较业务对象、故障机制、主要解题路径和输出，不得仅靠改名、换行业或换文件格式判为新题。自动 `PASS` 也不能替代人工复核。
-
-接收用户出题请求时，收集以下 4 项：
-
-1. **业务场景**（如用户没指定，从推荐池推荐 3-5 个方向）
-2. **目标难度**（L1 / L2 / L3-L4）
-3. **数据方案**（真实脱敏数据或生成数据；说明来源/生成方法、规模和多样性要求）
-4. **题目类型**（从 `references/task_categories.md` 中选择一个主类型）
-
-开始推荐方向或创建题目前，必须先读 `references/task_categories.md`。每个候选方向都标注建议的主类型；如果用户尚未选定，为该方向推荐 2-5 个最相关的合法类型并等待用户明确确认，在确认前不创建题目目录、不生成题目文件。用户已经给出合法分类代码或完整类型时可直接采用，不重复询问。批量出题时逐题独立确认，不能用一个分类笼统覆盖整批题目。
-
-## 真实性与自然表达门禁（所有产物强制执行）
-
-题目必须经得起人工阅读，不能留下对话生成、批量模板或内部工作流痕迹。开始写文件前先读 `references/authenticity.md`，完成后必须运行 `scripts/check_authenticity.py`。
-
-- **不得编造经历**：只有用户明确提供的公司、岗位、事故或个人踩坑才能写成第一人称经历。用户没有提供时，只能写本次实际做出的、可由文件和运行记录验证的设计取舍；禁止自动补出“我们公司”“我之前遇到过”“我被坑过”等故事。
-- **隔离内部术语**：`instruction.md` 和平台四件套面向业务读者，不出现 `agent`、`starter`、`verifier`、`oracle`、`NOP`、`coverage gap`、`quality_check`、Harbor trial 名称等内部术语。改用“解题者”“初始程序”“验收脚本”“参考实现”等自然表达；平台固定标题除外。
-- **拒绝批量文风**：四个固定栏目可以保留，但栏目下的叙述顺序、句长、开头和收尾应由题目本身决定。多题批量生成时，不得复用“事故故事 + 技术清单 + 踩坑总结”的同一骨架，也不得让多份文档呈现相同段落数、相同句式和替换名词式改写。
-- **拒绝合成数据外观**：固定 seed 只保证可复现，不代表数据合规。禁止连续编号配合取模字段的单循环扩增、统一句式日志、等长填充文件或仅替换日期/名称的样本。大规模性能数据也必须包含多个事件族、非均匀分布、非连续业务标识、长尾实体、组合异常和可解释的批次差异。
-- **只写必要内容**：题面写业务目标、可见接口、规则和验收行为，不写“验收会替换输入”“不能针对样例写死”等评测人员口吻。将这类要求改写成自然业务事实，例如“后续批次的文件名和记录数量会变化，程序需按字段处理”。
-- **门禁失败不得交付**：自动扫描只能发现高风险信号，不能证明文字自然。扫描通过后还要逐篇人工朗读，核对事实来源、删掉内部黑话，并对批量任务横向比较。任何一项存疑都先改稿，再进入 Harbor 验证。
-
-### 业务场景推荐池
-
-按当前大模型弱项推荐：
-
-1. **多源脏数据合并 + 报表生成**（Excel ETL，可使用真实脱敏或高多样性生成数据）
-2. **真实故障排查**（端口占用 / 磁盘满 / 权限错 / 配置错）
-3. **多步骤链式部署**（离线编译 / 弱网部署 / 集群搭建）
-4. **逆向思维**（构造绕过过滤器的输入 / 从产物反推实现）
-5. **日志分析 + 故障定位**（含噪音的脱敏日志或多事件模型生成日志）
-6. **遗留脚本调试**（给一个跑不通的脚本，让模型找 bug 修复）⭐ Agentic 特征最强
-7. **配置文件修复**（Nginx / K8s / Docker / systemd 配置改错）
-8. **性能调优**（慢 SQL / 慢脚本 / 内存泄漏排查）
-
-详细场景设计模式见 `references/scenarios.md`。
-
----
-
-## 核心工作流程
-
-### Step 1: 场景设计
-
-根据用户选定的场景和难度，给出 3-5 个具体方案，每个方案包含：
-
-- 建议主类型（必须来自 `references/task_categories.md`）
-- 数据结构设计（sheet 结构 / 字段含义）
-- 脏数据维度（如多源脏数据合并类）或 故障点（如故障排查类）
-- 需要推理的业务规则（题面给出完整可判定契约，但不提供实现方法）
-- 高风险边界组合（题面明确规则，测试用反例验证，不能作为隐藏要求）
-
-**关键**：方案必须考虑 **Agentic 特征**——是否要求 agent 探索环境 / 多步交互 / 处理异常。如果一次就能写完脚本，难度会被评为 L0。
-
-每个方案在展示给用户前都必须完成缓存查重，并在方案中列出最相近历史题、自动分数和实质差异。批量候选除历史缓存外还要彼此横向比较；存在 `REVIEW` 或 `BLOCK` 未处理项时，不进入数据生成。
-
-### Step 2: 数据生成（分两类场景）
-
-**需要 Excel/数据的场景**（如多源脏数据合并）：
-
-1. 生成 `init.xlsx` 草稿，含所有脏数据维度；也可从真实数据脱敏后构造
-2. 生成数据必须使用固定 seed 或确定性规则，记录生成方法，不得冒充真实来源
-3. 同一数据集至少包含多种业务实体、文本结构、数值分布和异常组合，禁止只替换编号/日期/项目名的单模板批量扩增
-4. 文件类数据必须具有与扩展名相符的完整结构；不能只写 magic bytes 加填充内容
-5. 用户修改业务外观或重新生成数据后，必须重新生成 `golden`/固定基线并重跑 Harbor Oracle 与 NOP
-6. 如果脏数据维度被改没了，基于当前版本重新注入脏数据，同时保留业务外观和多样性
-7. 数据来源说明必须随题目可见地保存：写明生成器、seed、规模、人工改写范围和脏数据注入参数；不能只留在聊天记录或助手记忆中。没有平台专用来源字段时，在 instruction 中用一两句明确“仿真数据、非真实用户/交易数据”。
-8. 生成后统计实体频次、事件类型、字段分布、ID 模式、文本长度和重复率；若主数据来自一个大循环、连续 ID 或少量取模表达式，必须先重做生成模型，不能用“性能数据”作为单模板扩增的理由
-
-**纯代码/故障排查场景**（如配置修复）：
-
-1. 直接生成故障配置文件 / 有 bug 的脚本 / 日志文件
-2. 用户简单 review 后进入下一环节
-
-**所有由程序生成的输入或制品**：
-
-1. “固定 seed”只约束随机选择，不等于最终文件字节确定。ZIP/tar、Office 文件、数据库、编译产物、JSON 清单等还要固定时间戳、成员顺序、权限、压缩参数、序列化顺序、locale/timezone 等会进入字节或摘要的元数据。
-2. 用两个彼此独立的无缓存环境各生成一次，比较题目真正依赖的文件集合、内容摘要和派生基线；只有两次一致才可冻结 golden 或写死摘要。不得用同一个容器内连续运行代替独立构建。
-3. 生成器、环境文件或基线规则变化后，废弃旧镜像缓存、旧 golden、旧 Oracle stdout 和旧反证证据，重新生成并验证。缓存构建通过不能作为新环境可复现的证据。
-
-### Step 3: 编写题目主体
-
-写 `instruction.md` 和 tests 前必须先读 `references/test_design.md`，并按场景读取 `references/behavior_coverage_catalog.md`。题面与测试同步设计：每增加、删除或改写一条可判定要求，都要同步更新对应测试和覆盖证据，不能先写完复杂题面再凭印象补测试。
-
-先做**契约预算**：难度应来自环境探索、多阶段推理、状态交互和恢复，而不是堆积格式限制。每条硬要求都会产生独立测试与反证成本；原子行为超过 40 项时，必须逐项确认业务价值，删除无关限制或补齐全部证据，不能用少量综合测试承接大量 schema 条款。
-
-生成完整 5 个标准文件：
-
-```
- draft_task_<slug>/
-├── task.toml                     # 元数据
-├── instruction.md                # 手写风格 prompt
-├── environment/
-│   ├── Dockerfile                # 锁版本 digest + 离线安装
-│   ├── sheet/init.xlsx           # 初始数据（如场景需要）
-│   └── wheels/                   # 离线 wheel 包（如需）
-├── solution/
-│   ├── solve.sh                  # oracle 入口
-│   ├── oracle_convert.py         # 标准答案
-│   └── golden.xlsx               # 标准结果（可选，看场景）
-└── tests/
-    ├── test.sh                   # verifier 入口
-    ├── test_outputs.py           # verifier 主逻辑
-    ├── excel_utils.py            # xlsx 对比工具（如需要）
-    └── golden.xlsx               # 与 solution 一致（或仅此一份）
-```
-
-### 行为覆盖闭环（交付前强制完成）
-
-“Oracle 通过”“NOP 失败”“测试数量很多”都不能证明题面行为已覆盖。必须按 `references/test_design.md` 完成以下闭环：
-
-1. **原子化题面**：逐句读取最终版 `instruction.md`，把入口、输入识别、格式、过滤、校验、优先级、冲突、排序、计数、输出结构、失败状态、回滚、幂等、并发、性能和权限等要求拆成“可独立失败”的行为。一个句子含三个条件就至少拆成三个行为；“其它忽略”“不得改变”“只有……才……”等否定式要求也必须入表。
-2. **扫描场景覆盖包**：使用 `references/behavior_coverage_catalog.md` 检查 JSON/文本、文件系统、数据库、时间选择、原子发布、HTTP 网络和初始数据基线。适用项逐条入表；不适用项在矩阵中记录具体理由。
-3. **建立机器可审计矩阵**：按 `references/test_design.md` 的 JSON schema 记录题面原文/位置、反例 fixture、测试函数或稳定 case ID、直接断言、最小错误改动和预期失败。自动抽取只能提示待复核句，禁止把未知规则兜底映射到入口测试；必须人工确认原子拆分和覆盖包分类。矩阵、反证 JSONL 与输出证据只放在项目目录外，最终审计完成后删除。
-4. **逐项直接验证**：每个原子行为必须至少有一个名称自解释、已注册执行的黑盒测试或稳定参数化 case。fixture 必须同时包含能区分正确与错误实现的对照输入，断言必须观察该行为的直接结果；固定 golden、宽泛集成测试、代码静态阅读或“顺便走过分支”不能单独算覆盖。
-   - 每个拒绝类 case 必须从干净基线独立构造，原则上只违反当前行为；循环参数化时不得沿用上一轮已损坏的输入。否则即使测试失败，也不能证明当前规则生效。
-   - 对范围边界、允许类型和可选分支，除非法反例外还要有最邻近合法正例，防止“全部拒绝”或更早的无关校验被误记为覆盖。
-5. **运行反证并保存原始输出**：在隔离副本中针对每个行为临时禁用、反转或绕过对应规则，或使用一个只违反该行为的错误实现，只运行映射测试并确认非零退出。反证必须声明 `kind`、变异说明和变异文件哈希，并为每个行为保存独立原始输出；NOP、初始程序的整体验收输出或同一失败日志的批量复用不能作为逐项反证。临时错误实现不得进入最终题目。
-6. **核对入口与输出**：从实际 verifier stdout 反向核对覆盖矩阵中的每个测试名称或 case ID 都运行且通过；测试定义存在但未注册、被前序异常跳过或只有 helper 没有断言，均视为未覆盖。
-7. **冻结后自动审计**：完成 Oracle/NOP 后重新逐句扫描最终 `instruction.md`，并运行 `scripts/check_behavior_coverage.py`。矩阵必须为零缺口、零无效测试、零超出题面的隐藏断言。任何题面、参考实现、fixture、测试或断言改动都会使对应哈希和旧证据失效，必须重做受影响行为的正向与反向验证。
-
-如果某条要求无法构造可观察、可重复的黑盒判定，就在交付前把它改写成可验证契约或从题面删除。不得声称“全部覆盖”而不给出逐项运行证据。
-
-### 双向契约与输出验收门禁
-
-行为覆盖必须同时做两个方向，不能只检查题面有没有测试：
-
-1. **Prompt→Tests 完整性**：题面每个可独立失败的公开要求都有直接测试。
-2. **Tests→Prompt 授权性**：逐个读取测试中的 fixture、故障条件和断言，确认每一项都来自题面明示行为或其必然外部不变量。用于保护 reward、隔离参考材料等 verifier 自身安全检查可保留，但不得把这类内部机制计入解题行为或要求解题程序配合。
-
-对结构化输出，按实际公开契约逐层拆分，不得用“输出可打开”“键/表存在”或固定 golden 冒充完整覆盖：
-
-- **对象集合**：文件、sheet、表、JSON 键或目录项集合是否精确，是否允许额外对象。
-- **结构定义**：名称与顺序、列/字段集合、声明类型，以及题面要求的 `NOT NULL`、主键、`UNIQUE`、外键、索引或其它约束分别验证。
-- **运行时数据**：实际存储类型、JSON 类型（特别区分 bool 与整数）、null/空串、值域、格式和跨字段关系分别验证。
-- **序列化外观**：题面若规定编码、紧凑格式、键顺序、尾换行、字节稳定或文件权限，直接读取原始字节验证；题面未规定则不得锁死。
-
-失败与恢复契约必须先划清阶段，再设计测试：
-
-- 区分输入识别/校验失败、业务处理失败、输出构建失败和发布/替换失败。“程序故障时保持不变”“原子处理”等笼统措辞不能自动授权所有阶段的回滚、清理和目录项类型测试。
-- 若题面只承诺无效输入在修改输出前失败，测试只能制造无效输入并观察旧输出；不能用发布阶段故障注入把它扩张成事务发布要求。
-- 若业务确实需要发布失败恢复，题面必须用外部可观察语言明确适用阶段、旧输出不变量、允许的旧目标类型、输入不变量和残留制品规则，再按阶段测试。凡要测试 regular、directory、symlink、broken symlink 或其它类型，题面逐类说明或给出覆盖这些类型的明确总括契约；模糊的“目录项类型不变”不足以引入未说明的组合矩阵。
-- 故障注入只是到达公开失败场景的测试手段。可以使用不可写目录、容量限制、只读挂载或隔离包装器，但不得要求实现支持特定环境变量、导入钩子、函数名、系统调用、临时路径前缀或内部操作顺序。断言只观察退出码、公开输出、输入和题面声明的残留范围；不得检查实现私有的临时文件命名。
-- 发现测试超出题面时，优先删除或收窄隐藏断言。只有该行为具有独立业务价值时，才补写实现无关、可观察且值得承担完整测试成本的题面契约；禁止为保留现有测试而把 `sitecustomize`、`PYTHONPATH`、`os.replace`、内部函数或临时目录名写进题面。
-
-冻结前建立“每个测试→题面原文/必然不变量”的反向清单。无法定位依据、依赖特定参考实现才成立、或删除该实现细节后业务结果仍正确的断言，均按隐藏要求处理。综合测试与定向测试若观察同一行为，应收窄各自职责，避免重复计分。
-
-### 跨场景覆盖门禁
-
-冻结 tests 前，除场景覆盖包外还要对每条题面要求做以下九类展开；这些维度适用于文件处理、数据转换、部署恢复、协议服务等不同业务，只对当前题实际存在的契约启用，不能因主流程测试已通过而省略：
-
-1. **数值与容量边界**：凡出现上限、下限、长度、大小、数量、超时、端口或版本范围，至少验证等于边界、最小越界和必要的另一侧；fixture 必须真实达到该值，不能只 mock 一个计数变量。
-2. **对象与目录项类型**：凡要求“普通文件/目录/链接/对象类型”，对每个受约束路径分别验证 missing、regular、directory、symlink、broken symlink 和可构造的其它类型；归档成员带类型元数据时，归档内部也要分别验证普通文件、目录、软链接和其它特殊类型。
-3. **输出来源、保序与逐项一致**：凡输出字段要求“来自输入”“逐项一致”“保持顺序/重复项”“精确复制”，必须用故意打乱顺序、包含重复项或非规范值的输入直接比较输出；只检查字段存在、集合相等、排序后的结果或固定初始 golden 不算覆盖。
-4. **新鲜构建与证据身份**：最终 Oracle 和 NOP 必须基于清理后的同一份题目内容运行，并核对 task checksum/内容哈希一致。任一文件清理或修改都会使先前 trial 失效；最后一次运行不得依赖旧镜像缓存。
-5. **语法定义与作用域**：题面使用“合法”“无效”“格式正确”等词时，必须给出能唯一判定的语法、范围或等价类，并明确该规则适用于哪些入口。配置文件、命令行、运行时请求、文件名等入口即使字段同名也不能默认共享规则；测试若复用同一语法，题面必须明确复用。边界至少检查空值或空后缀、非法字符、结构缺段、长度/数值越界和大小写/空白策略中适用的项目，不能让解题者从测试样例反推定义。
-6. **枚举能力与初始基线**：题面列出的每个操作、模式、协议动作、对象类别和初始条目都要逐项建立覆盖记录。仅验证配置可解析、对象存在或名称匹配，不等于对应行为真实可用；至少以端到端输入观察其关键输出和副作用。测试若锁定初始名称、顺序、数量、内容摘要或其它精确身份，这些必须是题面公开且有业务价值的契约，否则删除精确断言；不能把构建产物的偶然值当隐藏标准。
-7. **单位元、空形态与拼接特例**：凡涉及路径/前缀拼接、映射、合并、重写、过滤或默认值，单独检查根值、空值、零值、无操作值、精确命中、子级/后缀和分隔符边界中适用的形态。普通非空样例不能代表单位元语义；定向测试要直接断言最终结果，避免重复分隔符、漏分隔符、意外截断或错误回退被综合测试掩盖。
-8. **解析细节与失败副作用**：结构化或协议输入按题面实际契约检查编码、顶层类型、字段类型、重复键策略、未知字段、截断/多余内容和最大合法负载等适用等价类。每条失败要求不仅断言错误码或退出状态，还要分别验证题面声明的副作用，例如不接触下游、不改旧输出、写入异常日志或释放资源；题面未声明的副作用不得由测试自行增加。
-9. **跨维度组合**：在逐项边界通过后，建立小型交互矩阵，至少组合会共享解析、分派、状态或输出代码路径的维度，例如操作类型×负载、配置边界×运行行为、对象选择×特殊路径、异常输入×副作用。采用能击穿常见错误实现的成对或三元组合，不要求机械穷举笛卡尔积，但必须记录为何所选组合能区分各维度孤立测试无法发现的问题。
-10. **全局校验与选中子集分离**：题面若要求“所有声明对象先校验，只有命中对象参与处理”，必须让最终不会被选中的对象分别违反结构、类型、摘要或引用规则，并断言仍失败；同时用合法的未选对象证明其不会进入业务结果。图、依赖树、候选集、分区和版本链的全局不变量也要在目标路径之外构造反例，不能只测最终选中路径。
-
-质检报告使用“例如”列举缺口时，报告点名项只是已发现样例，不是修复范围。必须回到最终 instruction 重建矩阵，扫描同一复合句、同类字段、相邻边界和输出不变量，不能只新增报告中的几个测试。
-
-### 红线速查（每次必查）
-
-**task.toml**：
-- [ ] `version = "1.0"` 在**顶层**（不在 `[task]` 里）
-- [ ] `authors = [{ name = "xxx" }]`（字典列表，不是字符串列表）
-- [ ] `allow_internet = true`（**必须显式写 true，禁止 false，也不要省略**）
-- [ ] `difficulty` 与实际难度匹配（easy=单一命令，medium=多步骤，hard=多源+留白）
-- [ ] `category` 用领域词（`data-engineering` / `devops` / `sre` / `backend`）
-- [ ] `tags` 用具体技术栈（不要 `python` 这种太泛的）
-- [ ] 加 `expert_time_estimate`（如 `"1h"` / `"30m"` / `1800`）
-- [ ] `expert_time_estimate` 必须位于 `[metadata]`；放到 `[agent]` 会被 Harbor 静默忽略，不能只做字符串存在性检查
-- [ ] `agent.timeout_sec` 合理（easy=300，medium=600，hard=900-1800，**禁止 >3600**）
-
-**Dockerfile**：
-- [ ] 基础镜像**双重锁定**：`FROM python:3.13.15-slim-bookworm@sha256:...`
-- [ ] **pip 包必须钉版本**：`pip install pkg==1.2.3`（不要 `pip install pkg`，会被 `pip_pinning` 项 fail）
-- [ ] **wheel 包也要钉 digest**（如适用）：离线 wheel 文件名带版本号
-- [ ] **不依赖外网**（`pip install --no-index --find-links`）
-- [ ] **删除所有 canary 注释**（R3 质检会判"模板化流水线残留"）
-
-**solve.sh / test.sh**：
-- [ ] **删除所有 canary 注释**
-- [ ] `test.sh` 写 reward 后立即 `chmod 0444 /logs/verifier/reward.txt`（防 reward hack）
-- [ ] `test.sh` 使用 `set -euo pipefail`；允许失败的 verifier 调用必须置于 `if` 等显式分支中，不能靠关闭 `-e` 吞掉脚本错误
-- [ ] Dockerfile 里 `mkdir -p /logs/verifier && chmod 0755 /logs/verifier`（owner 是 root）
-- [ ] **solve.sh 只能引用 `solution/` 内的文件**——引用 `/app/convert.py` 等外部路径会被 R3 `solve_references` 警告（agent 写的代码不应被 solve.sh 依赖）
-- [ ] **Oracle 必须自包含**：优先由 `solve.sh` heredoc 写出完整正确程序；不得读取并按固定源码片段修补 agent/starter 产物，也不要依赖平台可能漏传的 helper
-- [ ] `solve.sh` 连续执行两次都应成功；heredoc 写入 `/app/convert.py` 后可在 `/app` 内用相对路径执行，避免简单静态扫描把写入目标误判成外部依赖
-
-**instruction.md**：
-- [ ] **明确数据契约**：每种异常（金额/时间/城市/状态解析失败）的处理规则（剔除 or 保留 or 终止）
-- [ ] 如果测试会打乱字段顺序，明确声明“按列名识别、列顺序可变”；所有空主键过滤必须读取命名主键列，不能检查 `row[0]`
-- [ ] 金额契约明确 `NaN`、`Infinity` 等非有限值是否有效；财务金额通常必须拒绝所有非有限 Decimal
-- [ ] 对每个时间字段分别说明接受的格式。业务时间可接受多格式时，更新时间、对账时间等选择键不得默认复用该宽松解析；若要求 `YYYY-MM-DD HH:MM:SS`，必须说明斜杠、缺少补零、首尾空白等都视为无效/最旧。
-- [ ] 多个字段同一记录同时无效时，明确每个质量指标是否都计数；若都计数，必须先完成全部字段校验与计数，再剔除记录，不能在第一个失败字段 `continue`。
-- [ ] tests 中接受的别名、大小写和 strip 规则必须在 instruction 或明确要求检查的 starter 契约中可发现，不能成为隐藏条件
-- [ ] **明确所有排序规则**：并列时按什么排（GMV 降序 → 名称升序）
-- [ ] **不写实现提示**（不写"用 openpyxl 即可"、"建议用 strptime"等）
-- [ ] 只保留：业务目标 / 输入输出 / 明确规则 / 验收条件
-- [ ] 不出现内部评测术语、参考实现细节、质检项名称或“验收会替换输入/不要写死”式提示；把鲁棒性要求写成真实业务变化
-- [ ] 失败承诺已按输入校验、业务处理、输出构建、发布替换等实际适用阶段写清；没有用“程序故障/原子处理”笼统覆盖未定义阶段
-- [ ] 若要求失败后保留旧路径，已明确适用的旧目标类型和外部不变量；没有让“目录项类型不变”暗中承载未枚举的软链/目录组合
-- [ ] 数据来源说明事实化、简短，不使用“为了通过质检”“避免模板风险”等合规辩解口吻
-- [ ] **四类歧义排查**（必须都能从 instruction 直接答出）：
-  - 〔描述歧义〕异常订单是否参与统计？剔除/保留/默认值？
-  - 〔评分口径〕"总订单数"基数是去重前/去重后/剔除异常后？
-  - 〔数据规范〕"清洗后订单"具体指哪种子集？
-  - 〔实现自由度〕边界情况（如"状态无法识别"是否视为有效订单）是否有唯一解？
-
-**tests**：
-- [ ] **显式校验脚本路径**（`test_convert_script_exists` + `test_convert_script_runnable`，后者先 `os.remove` 再 `subprocess.run`）
-- [ ] **显式校验所有结构性内容**（sheet 名 / 列名 / 指标名都要独立 test）
-- [ ] 结构化输出按对象集合、结构定义、运行时字段类型/值域、序列化外观四层检查；题面要求的列顺序、声明类型、NOT NULL、主键、UNIQUE、精确键集、JSON 类型和紧凑/换行格式没有遗漏
-- [ ] **行为覆盖矩阵零缺口**：最终 instruction 中每个可独立失败的行为都有题面位置、反例 fixture、名称自解释且已注册的测试、直接断言和实际运行证据
-- [ ] **逐项反证有效**：在隔离副本中临时破坏每个行为后，其映射测试确实失败；只靠 NOP 总分为 0 不能证明所有测试有效
-- [ ] **反证身份可核验**：每项证据的 `kind` 只能是隔离变异或单行为错误实现，包含非空变异说明与 SHA-256；每个行为使用独立输出文件，禁止复用 NOP/starter 整体失败日志
-- [ ] **否定式要求没有遗漏**：“忽略/不得/仅/恰好/不回退/失败保持不变/仍计数”等规则必须分别有能让错误实现产生不同可见结果的输入和断言
-- [ ] **复合规则已拆分**：格式中的每个禁止项、优先级的每一层、输出的每个字段、失败路径的每个不变量都按可独立失败行为覆盖，不能用一个宽泛测试名笼统代替
-- [ ] **覆盖核心业务行为**（按类目剔除已取消 / 按城市归一化 / 按支付方式含已取消 / 退款率在 [0,1] 等）
-- [ ] **覆盖脏数据格式处理 + 幂等性**（如果场景涉及，用临时替换 init.xlsx 方案）
-- [ ] **组合覆盖边界条件**：不要只分别测试“列乱序”和“空主键”；至少组合一次会互相影响的维度，防止 `row[0]` 之类实现同时通过两组孤立测试
-- [ ] 金额测试覆盖 `NaN` / `Infinity` / `-Infinity` 和大金额一分钱差异；Oracle 与断言都用有限 Decimal，不把金额转成 float 比较
-- [ ] 对严格选择时间加入独立 fixture：用下单时间可接受、但选择时间不接受的格式验证其被视为最旧；对同一记录的多字段异常加入独立 fixture，并逐项断言质量计数
-- [ ] 资产隔离测试必须指向真实存在的 tests/solution 文件；检查已删除路径会退化成无需任何保护即可通过的冗余测试
-- [ ] **每个 sheet 都要有独立断言**——只测总览 + 支付方式，漏掉按类目/按城市TOP10 会被 `test_coverage_gap` fail
-- [ ] **避免过度约束**（不锁死 instruction 未规定的细节，如并列排序、行顺序）
-- [ ] 已完成 Tests→Prompt 反向审计；每个 fixture、故障条件和断言都能定位到题面原文或必然外部不变量，verifier 自身安全检查未混入解题行为矩阵
-- [ ] 故障注入只负责触达题面声明的失败阶段，测试不要求特定环境变量、导入钩子、函数名、系统调用、临时路径前缀或内部操作顺序
-- [ ] 临时/备份/半成品清理只有在题面声明残留范围时才检查，并按外部目录状态判断，不匹配参考实现私有命名
-- [ ] **无冗余测试**（每个测试都需要 agent 真的动手才能通过）
-- [ ] JSON/文本、文件系统、数据库、时间选择、原子发布、HTTP 网络、初始数据基线七个覆盖包已逐项声明适用性；适用包零缺口
-- [ ] 字段契约按字段和等价类拆分；不能用一个 `test_invalid_fields` 覆盖少数样例后宣称完整 schema 已验证
-- [ ] 原子发布要求已真实注入发布阶段失败，并断言旧输出字节、目录项类型、输入和临时文件不变量；仅测试输入校验失败不算发布失败覆盖
-- [ ] 多候选选择/去重规则至少有一个三候选组合：扫描中胜者发生切换，淘汰项同时包含与最终胜者相同和不同的业务值，计数明确相对最终胜者计算
-- [ ] 受目录项类型约束的每个路径均按题面覆盖 missing / regular / directory / symlink / broken symlink / 其它类型；多输出发布还覆盖不同旧目标类型组合
-- [ ] 每个数值/容量/长度/数量范围都有等于边界与最小越界的真实 fixture；不能只测明显合法值和明显非法值
-- [ ] 题面中的“合法/无效/格式正确”已转换为可唯一判定的语法或等价类，并明确作用入口；测试没有把配置字段规则暗中套用到其它入口
-- [ ] 每个枚举操作、模式、对象类别和初始条目都至少有一次真实端到端行为断言；仅检查存在、可解析或生成成功不算覆盖
-- [ ] 路径/前缀/映射/合并类规则覆盖适用的根值、空值、零值、精确命中和子级/后缀，不用普通非空样例代替特殊形态
-- [ ] 解析器覆盖适用的编码、重复键、顶层/字段类型、截断与负载边界；错误路径同时检查题面声明的无下游接触、旧状态、日志或清理副作用
-- [ ] 已建立关键维度的成对或三元交互用例；操作×负载、配置×运行、特殊形态×分派等共享代码路径没有只做孤立测试
-- [ ] 归档、镜像或数据库内部携带文件类型/对象类型时，内部普通对象、目录、链接和其它特殊类型也分别覆盖
-- [ ] 输出中声明逐项复制、保序、保留重复项或来源于输入的字段，使用非规范顺序和重复项直接验证值与顺序；集合比较或固定 golden 不能替代
-- [ ] 多阶段发布按适用阶段注入失败：临时创建、写入或 fsync、旧目标备份、首个/中间/末个目标安装与清理，并逐阶段核对输出、输入和残留不变量
-- [ ] 有确定性初始数据时，完整基线覆盖全部业务表/sheet/JSON 键/目录文件及关键结果，而非只检查输出存在
-
-**项目验收前**：
-- [ ] 删除 `review/` 目录（质检报告模板不参与构建/运行/解题/验证）
-- [ ] 删除 `solution/golden.xlsx` 如果 `tests/golden.xlsx` 已存在（`no_extraneous_files` 项）
-- [ ] 检查没有 `.DS_Store` 等系统文件
-- [ ] 删除 `__pycache__/`、`*.pyc`、编辑器/助手内部目录（如 `.kunlunxiaozhi/`）和未被入口引用的旧 solution helper
-- [ ] 数据材料必须说明真实来源与脱敏过程，或明确标注生成方法、固定 seed、规模和多样性设计；禁止把生成数据描述成真实数据
-- [ ] 扫描批量模板信号：连续编号、统一句式、仅替换日期/项目名、同尺寸填充文件占比过高时，提交前必须重做数据
-- [ ] `instruction.md` 和四件套中没有 AI 产品名、内部评测术语、虚构个人经历或跨题复用的段落模板
-- [ ] 最终版 instruction 已重新逐句扫描，行为覆盖矩阵为零缺口；verifier stdout 能找到矩阵中全部测试名称，逐项反证均有实际失败记录
-- [ ] 程序生成的制品已在两个独立无缓存环境中生成并比较最终字节摘要；固定 seed 之外的时间戳、顺序、权限、压缩和序列化元数据均已固定
-- [ ] 最终 Oracle 与 NOP 使用同一份清理后题目，task checksum/内容哈希一致；若运行间发生任何文件变化，已重跑受影响 trial
-- [ ] 使用最终概念 profile 重新查重并注册为 `submitted`；缓存输出不存在未处理的 `REVIEW` / `BLOCK`
-- [ ] 已用最终文件哈希、Oracle stdout 与反证 JSONL 运行 `scripts/check_behavior_coverage.py`，退出码为 0
-- [ ] 交付说明报告“原子行为总数 / 已映射测试数 / 已完成反证数”，三者必须相等；不能只报告测试总数或 Harbor reward
-
-### Step 4: Harbor Oracle + NOP 验证（必做）
-
-写完题目主体后**必须**跑 Harbor oracle 测试：
+## 本地环境
 
 ```bash
-cd ~/Desktop/hl-harbor
-~/.local/bin/uv run harbor trials start -p /Users/fengyin/项目/TalentsAI/generalCoding/draft_task_<slug> -a oracle
+source "$TAL_SKILL_ROOT/scripts/local_env.sh"
 ```
 
-Oracle 必须 `reward = 1.0`。随后使用同一路径执行：
+`local_env.sh` 会自定位并导出 `TAL_SKILL_ROOT`（本 skill 根目录）、`TAL_HARBOR_ROOT`（Harbor 0.5.0）、`TAL_UV_BIN`、`TAL_AGENTIC_TASK_ROOT`、`TAL_GENERAL_CODING_CACHE`。路径含空格与中文，**始终加双引号**。子命令是单数 `harbor trial start`。命令速查、`start-env` 交互调试与 checksum 计算见 [`references/local_environment.md`](references/local_environment.md)。
+
+## 四阶段流程
+
+```
+design -> contract -> evidence -> final
+```
+
+**任何一处改动都会让下游证据失效，必须回到最早受影响的阶段重跑。** 不能用下一阶段的参数绕过前一阶段。
+
+### design — 定场景、难度、数据方案、题目类型
+
+接收出题请求时确定 4 项输入：业务场景 / 目标难度（默认 **L3-L4**，仅用户明确要求才降级）/ 数据方案 / 题目类型。用户未指定场景时，从推荐池给 3-5 个方向，每个标注建议类型并列出最相近历史题与差异。
+
+推荐方向或创建题目之前必须：`task_cache.py sync` 更新缓存 → 为每个候选建概念 profile → `task_cache.py check`。`BLOCK` 不得推荐；`REVIEW` 需人工比较业务对象、故障机制、解题路径与输出，不能靠改名或换行业判为新题。
+
+默认 L3-L4 需冻结**三个核心难点簇**，并在目录外记录 `core_challenges`：彼此可独立失败、至少一个组合场景同时穿过两个以上、难度来自推理路径而非堆字段。每簇至少两个方向不同的定向 case，另有一个组合 case。少于三个有效难点不得进入 contract。详见 [`references/scenarios.md`](references/scenarios.md)；D.3 物理题另读 [`references/physics_task_design.md`](references/physics_task_design.md)。
+
+### contract — 冻结题面，再写测试
+
+顺序不可逆，两步之间不得来回：
+
+1. 写并收敛 `instruction.md`，确认本轮不再改契约，记录 SHA-256
+2. **第一遍逐字逐句审题**：直接重开磁盘文件，从首行读到末行，把每个可独立失败的条件登记为原子行为
+3. 填完矩阵（原文位置 / fixture / 最近合法对照 / 直接断言 / 反例 / 计划测试名或 `case_id`）才允许写 tests
+4. 按矩阵逐行实现 tests，立即回填真实注册名
+5. **第二遍整篇复读**：Prompt→Tests，再逐个测试做 Tests→Prompt；漏测就补，隐藏断言就删
+6. 运行 `contract_audit.py --strict`
+
+行为 ID 必须匹配 `[A-Z][A-Z0-9_-]*-[0-9]{2,}`（如 `JSON-01`）。细则见 [`references/test_design.md`](references/test_design.md) 与 [`references/behavior_coverage_catalog.md`](references/behavior_coverage_catalog.md)。
+
+### evidence — 无缓存构建 + Oracle + NOP + 反证 + 数据画像
+
+所有证据放在题目目录外。Oracle/NOP 默认顺序执行，每次用全局唯一的 `--trial-name` 与独立 `--trials-dir`（不同任务并行复用同名 trial 会导致 Docker Compose 容器/镜像冲突并串题）。门禁会校验 checksum 绑定、反证抽样重跑与难度校准。
+
+### final — 重跑全部证据并生成 manifest
+
+必须使用同一份未修改题目。需要用户显式提供正式编号（`--project-id`）；没有编号时只能报告「evidence 已通过、待编号 final」。
+
+## 硬门禁清单
+
+每条都是硬失败，不能解释放行。细则见括号内文档。
+
+**证据完整性**
+1. Oracle reward **严格 = 1.0**；NOP reward **严格 = 0.0**，任何正分都不放行
+2. Oracle/NOP 的 `task_checksum` 必须一致，**且等于当前题目目录的 dirhash**——跑完验证再改题一律重跑（`quality_gate.md`）
+3. 覆盖闭环成立：原子行为数 = 已映射测试数 = Oracle PASS 数 + 等价变异体声明数
+4. 反证必须提供 `mutation_target` + `mutation_patch`（unified diff）+ `mutation_operator` + 应用后哈希；补丁不可应用或哈希不符即判无效。等价变异体须附理由，占比上限 10%
+5. evidence/final 随机抽 3 条反证**真实重跑**，reward 必须 ≠ 1.0（`--recheck-mutations`）
+6. **L3-L4 必须附一次真实 agent 未满分的证据**（`--agent-result`）——NOP=0 只能证明「不做拿不到分」，不能证明题目难
+7. 每个行为标注 `kind`：`fail_to_pass`（修复前失败）或 `pass_to_pass`（修复前也通过）。门禁用 NOP stdout 校验极性：`fail_to_pass` 在 NOP 中通过即报错，`pass_to_pass` 在 NOP 中失败即报错
+
+**题面与测试**
+8. `instruction.md` 是唯一契约；tests 与 solution 都只对它负责，彼此不派生
+9. 题面每条硬要求都要有名称自解释的测试 + **函数体内直接断言** + 题面原文依据；不得有题面未授权的断言
+10. **新题必须用 pytest 运行测试**（失败定位、参数化、`-k` 选择、断言回溯）；历史题目用 `--legacy-tests` 过渡
+11. **断言不得下沉到 helper**：测试函数体内必须有顶层直接断言；断言全在嵌套块内同样算失败
+12. **测试体内不得有 `if` / `try`，循环内不得有断言**——它们会让断言静默跳过。参数化改用 `@pytest.mark.parametrize`，跳过改用 `pytest.skip`
+13. 每个测试函数用 **docstring 原样引用题面原文**（引号括起），供质检直接建立映射
+14. 不得使用写死的共享路径（`/tmp/<固定名>`）；用 `tmp_path` fixture 或每测试独立目录
+15. 结构化输出按四层拆：对象集合 / 结构定义 / 运行时类型与值域 / 序列化外观
+16. 输入域闭合：公开可执行上限，覆盖合法上界与最小越界，并证明最大合法组合可运行
+17. 题面不写实现提示、不出现内部术语、不用「验收会替换输入」式评测口吻
+
+**环境与验收**
+18. `test.sh` fail-closed：任何测试前先覆盖 reward 为 0，注册 EXIT 与 INT/TERM/HUP 兜底，写入后立即 `chmod 0444`
+19. 所有 subprocess 调用带局部 timeout；外层硬 timeout 明显短于 `[verifier].timeout_sec`，为清理与写 reward 留余量
+20. Dockerfile 基础镜像双重锁定（补丁版本 + digest），pip 包钉版本，离线 wheel 文件名自带版本号
+21. agent 可见文件不得含 `Known issue` / `BUG:` / `FIXME` / 正确公式等定位提示；测试与参考解不进 agent 镜像
+22. 参考解自包含：只引用 `solution/` 内文件，不依赖 agent 产物，连续执行两次都成功
+
+**交付与合规**
+23. `submission_notes.md` 首部保留唯一的 `> 题目类型：<完整类型>`，取值必须来自 [`references/task_categories.md`](references/task_categories.md) 的完整类型清单，逐字一致
+24. 项目编号不得自行生成；草稿用 `draft_task_<slug>`，正式编号由用户提供后才写入元数据与 manifest
+25. 题目目录无 `.DS_Store` / `__pycache__` / `.pyc` / `review/` / 编辑器目录；manifest 与证据都在目录外
+26. 生成数据必须确定性：两个独立无缓存环境产出同一份字节摘要；不得把生成数据描述成真实数据
+
+## 关键命令
 
 ```bash
-cd ~/Desktop/hl-harbor
-~/.local/bin/uv run harbor trials start -p /path/to/task -a nop
-```
+source "$TAL_SKILL_ROOT/scripts/local_env.sh"
+cd "$TAL_HARBOR_ROOT"
+TASK="/abs/path/draft_task_<slug>"
 
-NOP 必须 `reward = 0.0`，否则说明 starter/初始环境无需修复即可通过，或 verifier 存在错误放行。两项任一不满足都不得进入下一环节。还要读取 Oracle 和 NOP trial 的 `verifier/test-stdout.txt`，逐个核对行为覆盖矩阵中的测试名称确实执行且 Oracle 通过。NOP 只用于证明初始环境整体不能通过；某个行为在 NOP 中通过并不自动说明测试无效，因为初始实现可能已经具备该能力。每个行为测试的区分力必须由前述隔离反证单独证明。
+# 0. 环境交互调试（写 solution/tests 之前先跑，最省返工）
+"$TAL_UV_BIN" run harbor task start-env -p "$TASK" -e docker -a -i
 
-题面、环境和主要验收行为冻结后，使用设计阶段同一份并已同步更新的概念 profile 运行 `scripts/task_cache.py register --status frozen`。注册前会再次查重；未处理的 `REVIEW`/`BLOCK` 不得通过参数静默绕过。只有用户明确接受相似项时，才可用 `--override-reason` 写入具体原因。此时仍不填写正式项目编号。
+# 1. Oracle（必须 reward = 1.0）
+"$TAL_UV_BIN" run harbor trial start -p "$TASK" -a oracle \
+  --trial-name "<slug>-oracle-<date>" --trials-dir "/tmp/<slug>-oracle"
 
-用户认领并提供正式编号后，先由用户自行将该编号写入约定元数据，再使用 `task_quality_gate.py --project-id <用户提供的编号> --stage final` 和 `task_cache.py register --status submitted --project-id <同一编号>` 完成正式登记。不得把目录名中的数字作为编号参数。
+# 2. NOP（必须 reward = 0.0）
+"$TAL_UV_BIN" run harbor trial start -p "$TASK" -a nop \
+  --trial-name "<slug>-nop-<date>" --trials-dir "/tmp/<slug>-nop"
 
-### Step 5: 撰写平台四件套（自然、可信的终稿）
+# 3. 难度校准（difficulty = hard/expert 时必做，要求未满分）
+"$TAL_UV_BIN" run harbor trial start -p "$TASK" -a terminus-2 -m "<model>" \
+  --trial-name "<slug>-agent-<date>" --trials-dir "/tmp/<slug>-agent"
 
-当用户要求生成、整理、发送或在 TalentsAI 页面填写这 4 段正文时，必须先读 `references/platform_four_fields.md`。该文档规定题目类型选择、字段映射、原文提取、网页长文本分段输入、逐项精确校验、保存边界和失败恢复。网页填写默认同时包含“题目标签选择”中的任务类型：以 `submission_notes.md` 顶部确认的完整类型为准，在页面选项中精确匹配并选择，无需用户另行提醒。
-
-直接产出 `submission_notes.md`。文件首行记录用户确认的唯一主类型，随后包含 4 段正文，每段 ≥ 100 字：
-
-```markdown
-> 题目类型：B.7 自动化运维 (Automation)
-```
-
-1. **Prompt（任务构思）** — 业务背景 + 设计意图 + 难点分析
-2. **环境相关思路** — 依赖/容器/运行环境假设 + 设计理由
-3. **测试相关思路** — 测试设计 + 判定标准 + 覆盖维度
-4. **参考解相关思路** — 关键步骤 + 预期结果 + 已验证的关键取舍
-
-**写作要求**：
-
-- 可以用第一人称说明本次真实设计动作，如“我选择整数分存储，因为测试包含一分钱边界”；不能把虚构事故、公司制度或职业经历写成亲历事实
-- 每段围绕该题最关键的两三个决定展开，不为凑字数堆技术名词，不写空洞评价，不机械列举全部测试名
-- 不出现模型、解题代理、初始程序、验收器、参考答案运行方式等内部工作流话术；只说业务问题、环境选择、判定标准和实现取舍
-- 同批多题完成后横向阅读四件套，若段落开头、论证顺序、句式或收尾相似，必须按各题真实差异重新组织
-- 每段 ≥100 字仍是平台格式要求，但不能靠口语填充、虚构细节或同义反复凑字数
-- 分类行是提交记录，不属于平台四件套正文；填写网页时不要把它粘贴进任何一个文本字段，而要用于选择“题目标签选择”中的任务类型
-- 交付时明确列出每个题目目录及其完整类型。多题时使用“题目 / 类型”对照表，不能只在过程消息中提及
-- 交付时同时报告每题的行为覆盖结果，格式至少包含“原子行为 N 项，测试映射 N/N，逐项反证 N/N”；没有真实运行证据时不得写“全部覆盖”
-
-### Step 6: 项目目录清理
-
-只清理和检查当前项目目录，不创建或检查压缩包：
-
-```bash
-cd /Users/fengyin/项目/TalentsAI/generalCoding/draft_task_<slug>
-find . -name ".DS_Store" -o -name "__pycache__" -o -name "*.pyc"
-python3 /path/to/tal-general-coding/scripts/check_submission.py . \
-  --coverage-matrix /tmp/draft_task-coverage-matrix.json \
-  --oracle-stdout /path/to/oracle/verifier/test-stdout.txt \
-  --mutation-evidence /tmp/draft_task-mutation-evidence.jsonl
-python3 /path/to/tal-general-coding/scripts/check_authenticity.py .
-```
-
-最终清理后必须再运行统一门禁；不能只运行旧的静态检查：
-
-```bash
-python3 /path/to/tal-general-coding/scripts/task_quality_gate.py . \
+# 4. 最终门禁
+python3 "$TAL_SKILL_ROOT/scripts/task_quality_gate.py" "$TASK" \
   --stage final \
-  --coverage-matrix /tmp/draft_task-coverage-matrix.json \
-  --oracle-stdout /path/to/oracle/verifier/test-stdout.txt \
-  --mutation-evidence /tmp/draft_task-mutation-evidence.jsonl \
-  --manifest /tmp/draft_task-final-manifest.json \
-  --dataset-root /tmp/draft_task-generated-data \
-  --dataset-profile /tmp/draft_task-dataset-profile.json
+  --coverage-matrix /tmp/<slug>-matrix.json \
+  --oracle-stdout  /tmp/<slug>-oracle/<trial>/verifier/test-stdout.txt \
+  --nop-stdout     /tmp/<slug>-nop/<trial>/verifier/test-stdout.txt \
+  --oracle-result  /tmp/<slug>-oracle/<trial>/result.json \
+  --nop-result     /tmp/<slug>-nop/<trial>/result.json \
+  --agent-result   /tmp/<slug>-agent/<trial>/result.json \
+  --mutation-evidence /tmp/<slug>-mutations.jsonl \
+  --manifest /tmp/<slug>-manifest.json
 ```
 
-门禁会硬失败于系统残留文件、内部故障注入、缺少证据、未锁定最终哈希和未经授权的测试断言。只有 `QUALITY_GATE_PASSED: stage=final` 才能交付。
+`--nop-stdout` 用于 FAIL_TO_PASS / PASS_TO_PASS 的双向极性校验，evidence/final 阶段必填。
+`--reward-key` 用于 rewards 含多个键时指定主指标（reward.txt 解析为 `{"reward": x}`；reward.json 则是自定义指标集合）。
+`--legacy-tests` 仅用于历史题目过渡，新题不要使用。
 
-**默认验收边界**：
+## 质检返修
 
-- 只以当前项目目录为准检查代码、配置、数据和实际运行结果
-- 除非用户明确要求，否则不要创建、读取、解压、比较、计算哈希或验证任何 `.zip`/压缩包
-- 不因现有压缩包过期、编码或内容差异判定项目代码失败
+用户只发送打回原因、JSON 片段或截图即视为信息充足，**不得反问**，也不要求补齐完整报告。流程：
 
-**项目目录中不要保留多余文件**：
-- `review/*.md`（质检报告模板）
-- `solution/golden.xlsx`（如果 tests/golden.xlsx 已存在）
-- 任何不参与构建/运行/解题/验证的文件
-- 自动扫描通过后，仍需逐篇人工检查事实真实性和自然表达；扫描结果不能代替人工确认
-- `submission_notes.md` 顶部恰好有一条合法的 `> 题目类型：<完整类型>`，且与用户确认结果一致
+1. 读 [`references/repair_scope_expansion.md`](references/repair_scope_expansion.md) 扩展同根因、同类契约与相邻边界范围（报告里的「例如/包括」只是样例，不是范围上限）
+2. 用工具真实复现点名项；无法复现要如实记录命令与结果，不得声称「已复现」
+3. 从最终 `instruction.md` 重建覆盖矩阵，扫描同一复合句、同字段等价类、同排序链、同 schema 层级、同失败阶段
+4. 修复后从**最早受影响阶段**重跑全部证据；只补点名样例、只改说明文字、只让 Oracle 变绿都不算完成
+5. 重新运行 `task_quality_gate.py --stage final`
 
-**平台配置 3 个易踩坑字段**（提醒用户检查）：
-
-- `task.toml` 的 `version` 在顶层
-- `task.toml` 的 `authors` 是 `[{ name = "xxx" }]`
-- `task.toml` 的 `allow_internet` **必须是 `true`**（显式写出，不要省略）
-
-`package_manifest` 只在用户明确提供平台表单内容并要求核对时检查，不属于默认项目验收范围。
-
-题目尚未冻结时可以用 `check_submission.py . --skip-behavior-coverage` 只查其它静态项；该选项不构成交付证据，最终检查必须改为传入完整矩阵、Oracle stdout 和反证 JSONL。
-
-### Step 7: 质检 fail 循环修复
-
-用户发来 `quality_check*.json` 后：
-
-1. 解析质检报告，定位 fail 项
-2. 区分**本地能改**和**平台侧要改**的问题
-3. 把这次修复视为一次完整版本变更，不得为了消除单个 fail 而关闭、削弱、跳过或悄悄改变其它规则；修复前先记录当前阶段、题目内容哈希、已知门禁结果和受影响的行为范围
-4. 将报告点名的每条缺失行为拆成独立测试函数或稳定参数化 case，并确认名称/ID 直接表达该规则、已加入主入口；不能只扩写题面或依赖其它综合 fixture 的间接覆盖
-5. 同时反向审计报告点名测试及全部相邻测试：列出 fixture、注入方式和每个断言的题面依据。无依据的实现细节优先删除或收窄；确有业务价值时才补成实现无关的公开契约，不能把测试钩子或私有命名补进题面
-6. 不只修报告点名项：按最终 instruction 重建完整行为覆盖矩阵，并用 `references/behavior_coverage_catalog.md` 扫描同类规则和相邻分支，再按“跨场景覆盖门禁”的九类维度重扫语法作用域、枚举能力、初始基线、特殊形态、解析失败副作用和关键交互组合；结构化输出额外按对象集合、结构定义、运行时数据和序列化外观四层扫描
-7. 修本地文件，并在隔离副本中逐项执行真实变异，保存每项独立失败输出及变异 SHA-256；NOP、starter 整体输出和重复日志不得登记为反证，映射测试未失败的继续修到有效
-8. 核对 `submission_notes.md` 的分类仍是用户确认的唯一合法类型；带覆盖参数运行 `scripts/check_submission.py`，再运行 `scripts/check_authenticity.py`；批量修题时将全部题目目录一次传给真实性扫描器，再用 Harbor 的 `TaskConfig.model_validate_toml` 确认 metadata 字段没有被静默丢弃
-9. 重新跑 Harbor Oracle（reward=1.0）和 NOP（reward=0.0）
-10. 核对最终 Oracle/NOP 的 task checksum 或题目内容哈希相同；不同说明两次验证不是同一份交付物，清理后全部重跑
-11. 读取 verifier stdout，按覆盖矩阵逐项核对测试名称、执行状态和断言结果，确认零缺口、零新增隐藏断言和零新增静态红线后再报告实际运行结论
-12. 修复循环结束后必须从受影响的最早阶段重跑 `design -> contract -> evidence -> final`；即使只改了一个质检点，也必须运行 `scripts/task_quality_gate.py --stage final` 并生成目录外 manifest。没有 `QUALITY_GATE_PASSED: stage=final`，或任一旧规则出现新的 fail，不得回填完成或提交。
-
-历史 fail 修复对照见 `references/quality_check_history.md` 和 `references/r1_r3_deep_review.md`。
-
----
-
-## 通用质检复盘与提交门禁
-
-以下规则来自多轮质检退回的共性问题，适用于所有 General Coding 题目。修复质检结论前，先用实际构建、运行和测试证据确认问题；不能仅根据报告文字推测现象或修复结果。
-
-### 1. 难度与初始缺陷相称
-
-- 按彼此独立的核心能力计数，不按代码行数或表面症状计数。解析、状态恢复、并发控制、持久化、完整性校验和边界规则等若可独立失败，应分别计入。
-- 当初始实现缺失的独立能力明显超过目标档位，应调整难度与时间预算；不要为了迁就档位而删减必要契约或把多个缺陷包装成一个。
-- 定级后以 NOP 的失败原因和专家完成路径复核：失败应来自任务要求的核心工作，而不是环境事故、缺少依赖或不可达输入。
-
-### 2. 环境必须可构建，且能保留待处理状态
-
-- 对容器构建、初始化脚本、清单、生成器和输入间的每个引用做存在性验证。构建阶段复制、读取或解析的对象必须在构建时可用。
-- 题目要求处理失效引用、损坏输入、权限异常或其他失败状态时，初始化流程要把该状态原样交给 agent；不能在启动前主动拒绝它。
-- 提交前执行一次无缓存构建，并在隔离临时目录中验证关键初始化辅助程序的正常路径和预期失败路径。
-- 对会生成二进制制品或摘要基线的环境执行两次独立无缓存构建，比较业务输入与派生基线摘要。归档时间戳、成员顺序、权限或序列化元数据导致的差异必须先消除，不能用更新一次固定哈希掩盖非确定性。
-- 不要让验证期望依赖一个在环境构建阶段已无法到达的现场。若基础环境无法启动，先修复环境或重构现场，再讨论参考解和测试。
-
-### 3. 题面、测试与数据应形成可追溯契约
-
-- 每个断言必须能由题面明示的规则，或题面明示规则推出的不变量解释。数据偶然形成的汇总数字、顺序和中间状态不能成为隐藏标准。
-- 可追溯性必须双向成立：既审计题面要求是否都有测试，也审计每个测试是否得到题面授权。测试要求多于题面与题面要求多于测试同样属于契约缺陷。
-- 大型集成样例用于覆盖组合情况，但不代替边界规则的独立测试。每条优先级、拒绝条件、回退条件和失败恢复要求都应有名称清晰的针对性用例。
-- 测试可以通过故障注入验证题面要求的原子性、恢复性或隔离性，但注入只负责到达公开场景；断言目标必须是可见契约，不得绑定特定导入钩子、环境变量、函数/系统调用、偶然时序、临时目录名或参考实现的操作顺序。
-- 结构化输出不能只检查存在性。根据题面逐层核对对象集合、名称/顺序、字段或列定义、约束、运行时类型和值域，以及编码与序列化外观；未在题面公开的表现形式不得锁死。
-- 失败测试先确认题面承诺的阶段。输入校验前失败不能证明发布阶段恢复；反过来，题面只要求无效输入不改写输出时，也不得注入发布故障并追加回滚、路径类型或清理断言。
-- 明确区分“可识别但值无效”和“根本不是候选”的输入；两者对后续匹配、优先级和统计的影响必须在题面和测试中一致。
-
-### 4. 题面避免泄露并保持自然
-
-- 题面只描述用户可见的入口、输入、输出和验收行为；不要点名初始实现、参考解或辅助脚本的具体文件名、路径和修改位置。
-- 用户可操作的输入输出路径可作为接口契约保留，内部实现位置和推荐实现方式不应出现在题面。
-- 用连贯的业务叙述组织规则，避免过密的表格、机械分级、重复的命令式句子和实现暗示。自然表达不等于放松精度：优先级、错误处理、排序和幂等性仍须有唯一解释。
-
-### 5. 参考解必须自包含且经得起静态扫描
-
-- 参考解入口不得依赖 agent 需要修复的初始产物、未声明的辅助文件或环境外部状态；所需程序和资源必须随参考解交付，或由入口明确生成。
-- 对可能采用简单文本匹配的静态检查提前自查依赖关系，确保入口只引用允许范围内的文件。不要通过混淆路径隐藏真实依赖，正确做法是消除该依赖或将它纳入交付物。
-- 连续执行参考解至少两次，确认幂等性、发布后的清理和失败后的恢复不依赖偶然初始状态。
-
-### 6. 验证与交付证据链
-
-- 验证脚本采用严格错误处理；预期失败必须用显式分支表达，不能吞掉错误后继续判通过。奖励写入后立即收紧权限，并确保验证目录的所有权和权限符合防篡改要求。
-- 最终门禁依次包括：目录静态检查、元数据 schema 校验、无缓存环境构建、参考解试跑、NOP 试跑，以及 verifier 输出核对。参考解应获得满分，NOP 应因核心规则失败而不得分。
-- 清理缓存、系统元数据、临时审查材料和未被入口使用的生成物。只将与构建、运行、解题或验证有关的内容纳入交付目录。
-- 对质检报告逐项记录“已复现的证据、修复点、回归命令、结果”。报告描述与实际结果不一致时，以可重复运行的证据为准，同时评估是否仍存在潜在契约缺口。
-
----
-
-## 关键工具链（已预装，不需要每次装）
-
-- Harbor v0.5.0：`~/Desktop/hl-harbor`
-- uv：`~/.local/bin/uv`
-- Docker Desktop：Apple Silicon
-
-**Harbor oracle 验证命令**（每道题都要跑）：
-
-```bash
-cd ~/Desktop/hl-harbor && ~/.local/bin/uv run harbor trials start -p <题目路径> -a oracle
-```
-
----
+历史 fail 对照见 [`references/quality_check_history.md`](references/quality_check_history.md) 与 [`references/r1_r3_deep_review.md`](references/r1_r3_deep_review.md)；分流见 [`references/quality_check_triage.md`](references/quality_check_triage.md)。
 
 ## References
 
-- `references/rules.md` — 完整任务规则（Terminal-Bench 标准 + 平台红线 + 结算规则）
-- `references/scenarios.md` — 业务场景设计模式（8 个方向的详细模板）
-- `references/quality_check_history.md` — 历史质检 fail 修复对照（含 task_002 实战经验）
-- `references/task_toml_schema.md` — task.toml 字段细节（pydantic 校验规则）
-- `references/test_design.md` — verifier 设计模式、行为覆盖矩阵与逐项反证门禁；编写 instruction 和 tests 前必读
-- `references/behavior_coverage_catalog.md` — JSON、文件系统、数据库、时间、原子发布、HTTP 和初始基线的场景覆盖包；冻结题面后必读
-- `references/r1_r3_deep_review.md` — **R1/R2/R3 深度质检报告分析**（reward hack / 数据契约 / golden 过度约束 / canary 争议 / agentic 特征等）⭐
-- `references/authenticity.md` — 面向提交产物的真实性、自然表达、去模板化和生成数据门禁；创建题目或写四件套时必读
-- `references/platform_four_fields.md` — 生成或在 TalentsAI 页面填写 Prompt、环境思路、测试思路、参考解思路时必读
-- `references/task_categories.md` — 51 个题目类型及选择、确认、记录规则；推荐方向或创建新题前必读
-- `references/task_cache.md` — 推荐新题、冻结题面和最终交付时的持久化查重流程
-- `references/quality_gate.md` — design/contract/evidence/final 阶段、证据目录和硬失败规则
+按需加载，不要一次全读。
+
+| 文档 | 何时读 |
+| --- | --- |
+| `local_environment.md` | 执行 Harbor、缓存同步、验收前 |
+| `rules.md` | 完整任务规则、结算、难度设计原则 |
+| `scenarios.md` | 设计业务场景、评估难度 |
+| `physics_task_design.md` | 题目类型为 D.3 物理模拟时 |
+| `task_categories.md` | 推荐方向或创建新题前（题目类型清单与选择规则） |
+| `task_cache.md` | 推荐新题、冻结题面、最终交付时的查重 |
+| `task_toml_schema.md` | 写 `task.toml`、排查字段被静默忽略 |
+| `test_design.md` | 写 `instruction.md` 与 tests 前（矩阵、反证、schema 审计、业界测试设计方法） |
+| `behavior_coverage_catalog.md` | 冻结题面后（七个场景覆盖包） |
+| `quality_gate.md` | 运行分阶段门禁、排查硬失败 |
+| `authenticity.md` | 创建题目、写四件套时（真实性、去模板化） |
+| `platform_four_fields.md` | 生成或填写平台四段正文时 |
+| `repair_scope_expansion.md` | 质检返修时（默认扩展范围） |
+| `quality_check_triage.md` | 质检返修时（fail 分流与可达性复核） |
+| `quality_check_history.md` | 质检返修时（历史 fail 对照） |
+| `r1_r3_deep_review.md` | 质检返修时（R1/R2/R3 深度复盘） |
 
 ## Scripts
 
-- `scripts/gen_dirty_excel.py` — 生成含脏数据的 init.xlsx（多源合并场景）
-- `scripts/inject_dirty.py` — 基于用户改后的 Excel 重新注入脏数据（保留业务外观）
-- `scripts/regen_golden.py` — 基于当前 init.xlsx 重新生成 golden.xlsx 并同步到 tests/
-- `scripts/check_submission.py` — 提交前红线检查（扫 task.toml/Dockerfile/tests 是否合规）
-- `scripts/check_behavior_coverage.py` — 审计最终题面哈希、原子行为矩阵、测试发现、Oracle stdout 和逐项反证证据
-- `scripts/check_authenticity.py` — 扫描内部术语、未经确认的个人经历、模板化措辞、跨题重复和单模板大规模数据生成风险；支持一次传入多个题目目录
-- `scripts/task_cache.py` — 持久化历史题概念指纹；在推荐前同步/查重，在冻结和交付时注册
-- `scripts/task_quality_gate.py` — 分阶段执行静态红线、隐藏注入扫描、行为证据检查和最终 manifest
-- `scripts/contract_audit.py` — 对 instruction、tests 和 coverage matrix 做双向语义形状审计
-- `scripts/dataset_profile.py` — 对实际生成目录统计重复率、模板化、命名连续性、文件分布和来源说明
+| 脚本 | 作用 |
+| --- | --- |
+| `local_env.sh` | 自定位并导出本机已验证路径变量 |
+| `task_quality_gate.py` | 分阶段门禁：静态红线、checksum 绑定、反证抽样重跑、难度校准、manifest |
+| `check_submission.py` | 提交前红线检查（task.toml / Dockerfile / tests / 真实性 / 题目类型） |
+| `check_test_quality.py` | 测试代码质量静态检查（断言下沉、条件逻辑、脆弱断言、命名、docstring 契约锚定、共享路径） |
+| `check_behavior_coverage.py` | 审计题面哈希、原子行为矩阵、测试发现、Oracle/NOP stdout 与逐项反证 |
+| `contract_audit.py` | 对 instruction、tests 与矩阵做双向语义形状审计 |
+| `check_authenticity.py` | 扫描内部术语、虚构经历、模板化措辞、单模板大规模数据风险（可传多个目录） |
+| `task_cache.py` | 历史题概念指纹：`sync` / `check` / `register` |
+| `dataset_profile.py` | 统计生成数据的重复率、模板化、命名连续性与来源说明 |
+| `gen_dirty_excel.py` / `inject_dirty.py` / `regen_golden.py` | 脏数据注入与 golden 重生成 |

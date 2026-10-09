@@ -5,7 +5,8 @@
 ## 缓存位置与边界
 
 - 默认文件：`~/.codex/state/tal-general-coding/task-cache.json`
-- 可用环境变量 `TAL_GENERAL_CODING_CACHE` 或脚本全局参数 `--cache` 覆盖。
+- 优先使用环境变量 `TAL_AGENTIC_CODING_CACHE`；为兼容已有 29 条历史记录，也接受旧变量 `TAL_GENERAL_CODING_CACHE`。脚本全局参数 `--cache` 的优先级最高。
+- 本机继续共用 `tal-general-coding` 历史缓存，避免新旧 skill 之间漏掉相似题。
 - 缓存只保存题目路径、内容哈希、状态和概念 profile，不修改题目目录。
 - 不因原题移动或删除而自动删除历史条目；历史题仍然参与查重。
 - 写入使用排他锁和同目录原子替换。不要手工并发编辑 JSON。
@@ -15,15 +16,16 @@
 开始推荐新题前，先把用户指定的题库根目录同步进缓存：
 
 ```bash
+source "$TAL_SKILL_ROOT/scripts/local_env.sh"
 python3 scripts/task_cache.py sync \
-  --root /Users/fengyin/项目/TalentsAI/generalCoding
+  --root "$TAL_AGENTIC_TASK_ROOT"
 ```
 
 `sync` 递归查找 `instruction.md`，按绝对题目路径增量更新。旧题没有概念 profile 时以 `instruction.md`、`submission_notes.md` 和 `task.toml` 的可见文本建立回退指纹。它能发现词面和结构高度相似的旧题，但精度弱于后续的结构化 profile。
 
 ## 候选概念 profile
 
-每个候选方案单独建立临时 JSON，不放入题目交付目录。以下字段中 `scenario`、`objective`、`failure_modes`、`operations` 必填，其余字段应按已知信息填写：
+每个候选方案单独建立临时 JSON，不放入题目交付目录。以下字段中 `scenario`、`objective`、`failure_modes`、`operations` 必填，其余字段应按已知信息填写。`category` 必须使用 `task_categories.md` 中的完整类型之一（A–H 共 51 项），逐字填写，不自行改名、缩写或组合多个类型：
 
 ```json
 {

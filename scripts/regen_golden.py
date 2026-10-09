@@ -5,7 +5,7 @@
     python regen_golden.py <task_dir>
 
 示例：
-    python regen_golden.py /Users/fengyin/项目/TalentsAI/generalCoding/task_002_fullstack
+    python regen_golden.py /absolute/path/to/task
 
 会做 3 件事：
 1. 用 solution/oracle_convert.py 处理 environment/sheet/init.xlsx

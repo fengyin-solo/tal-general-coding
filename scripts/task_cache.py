@@ -383,7 +383,9 @@ def add_threshold_args(parser):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="General Coding 题目概念缓存与相似题检查")
-    default = os.environ.get("TAL_GENERAL_CODING_CACHE", str(DEFAULT_CACHE))
+    default = (os.environ.get("TAL_AGENTIC_CODING_CACHE")
+               or os.environ.get("TAL_GENERAL_CODING_CACHE")
+               or str(DEFAULT_CACHE))
     parser.add_argument("--cache", type=Path, default=Path(default))
     subparsers = parser.add_subparsers(dest="command", required=True)
     sync = subparsers.add_parser("sync", help="从已有题库增量同步历史题")

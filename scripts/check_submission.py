@@ -5,15 +5,16 @@
     python check_submission.py <task_dir>
 
 示例：
-    python check_submission.py /Users/fengyin/项目/TalentsAI/generalCoding/task_002_fullstack
+    python check_submission.py /absolute/path/to/task
 
 检查项：
 1. task.toml 合规（version 顶层 / authors 字典列表 / allow_internet 必须显式为 true / 含 expert_time_estimate / timeout 合理 / category 合理 / difficulty 合理）
 2. Dockerfile 合规（基础镜像锁 digest / 无 canary / 离线安装 / pip 包钉版本 pip_pinning）
-3. solve.sh / test.sh 无 canary
+3. agent 可见 starter 无 canary 或直接缺陷提示
 4. solve.sh 不引用 solution/ 之外的文件（solve_references）
-5. test.sh 写 reward 后立即 chmod 0444（防 reward hack）
-6. tests AST 发现（函数式 / pytest / unittest.TestCase）
+5. test.sh fail-closed：先写 0、EXIT/信号兜底、外层 timeout、最终只读
+6. tests 中直接 subprocess 调用都有局部 timeout
+7. tests AST 发现（函数式 / pytest / unittest.TestCase）
 7. solution/golden.xlsx 和 tests/golden.xlsx 同时存在时内容一致
 8. 多余文件检查（review/、系统缓存、编辑器/助手内部目录）
 9. submission_notes.md 含且仅含一个合法题目类型
@@ -27,6 +28,20 @@ import re
 import subprocess
 import sys
 import tomllib
+
+
+AGENT_VISIBLE_SOURCE_NAMES = {"Dockerfile", "Makefile"}
+AGENT_VISIBLE_SOURCE_SUFFIXES = {
+    ".py", ".sh", ".bash", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs",
+    ".java", ".c", ".cc", ".cpp", ".h", ".hpp", ".rb", ".php", ".pl",
+    ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf",
+}
+STRONG_LEAK_HINTS = re.compile(
+    r"\bknown[ _-]?(?:issue|bug)\b|\bintentional(?:ly)?[ _-]?(?:buggy|broken|incorrect)\b|"
+    r"\b(?:bug|defect)\s*(?::|is\b|here\b)|\bfixme\b|\btodo\s*:\s*fix\b",
+    re.IGNORECASE,
+)
+SUBPROCESS_WITH_TIMEOUT = {"run", "call", "check_call", "check_output"}
 
 
 TASK_CATEGORIES = {
@@ -134,20 +149,62 @@ def check_task_toml(task_dir, issues):
         return
     src = open(path).read()
 
-    # version 顶层
-    if not re.search(r"^version\s*=", src, re.MULTILINE):
-        issues.append("❌ task.toml: version 字段不在顶层")
+    # 顶层版本字段：推荐 schema_version（Harbor 当前字段名，默认 "1.1"）；
+    # version 是 handle_version_rename 兼容的遗留别名，仍然可用但会覆盖 schema 版本。
+    if not re.search(r"^(?:schema_version|version)\s*=", src, re.MULTILINE):
+        issues.append("❌ task.toml: 缺少顶层 schema_version（推荐 schema_version = \"1.1\"；version 为遗留别名）")
 
-    # version 不应在 [task] 里
+    # 版本字段不应在 [task] 里
     task_section = re.search(r"\[task\]([^\[]*)", src, re.DOTALL)
-    if task_section and re.search(r"^\s*version\s*=", task_section.group(1), re.MULTILINE):
-        issues.append("❌ task.toml: version 字段不应放在 [task] 段里")
+    if task_section and re.search(r"^\s*(?:schema_version|version)\s*=", task_section.group(1), re.MULTILINE):
+        issues.append("❌ task.toml: 版本字段不应放在 [task] 段里，必须在顶层")
+
+    if re.search(r'^version\s*=', src, re.MULTILINE) and not re.search(r'^schema_version\s*=', src, re.MULTILINE):
+        # 仅信息提示：version 是 handle_version_rename 兼容的别名，仍可正常工作，
+        # 不设为 warning 以免 final 阶段把兼容写法升级为错误。
+        print(
+            "  ℹ️  task.toml: 使用遗留字段 version；新题建议写顶层 schema_version = \"1.1\""
+            "（version 会被 handle_version_rename 重命名，并覆盖 schema 版本）"
+        )
+
+    # [task] 段整体可选（TaskConfig.task 是 PackageInfo | None，缺失时 Harbor 回退用目录名）。
+    # 但一旦写了 [task]，name 就是 pydantic 必填字段且必须 org/name 格式。
+    task_name_match = re.search(r'(?ms)^\[task\]\s*(.*?)(?=^\[|\Z)', src)
+    if not task_name_match:
+        print(
+            "  ℹ️  task.toml: 未声明 [task] 段；Harbor 会回退用目录名作为任务名。"
+            "新题建议补 [task].name（org/name 格式），以便检索与登记"
+        )
+    else:
+        name_match = re.search(r'^name\s*=\s*"([^"]*)"', task_name_match.group(1), re.MULTILINE)
+        if not name_match:
+            issues.append(
+                "❌ task.toml: 声明了 [task] 但缺少必填字段 name"
+                "（PackageInfo.name 是 Field(...)，org/name 格式，如 local/my-task）"
+            )
+        else:
+            task_name = name_match.group(1)
+            if "/" not in task_name or task_name.startswith((".", "/")) or ".." in task_name:
+                issues.append(f"❌ task.toml: [task].name 必须是 org/name 格式且不含 '..': {task_name!r}")
+
+    # keywords：影响检索与筛选，缺失只提示不阻断（平台提交流程不依赖它）
+    keywords_match = re.search(r"(?ms)^keywords\s*=\s*\[(.*?)\]", src)
+    if not keywords_match:
+        print("  ℹ️  task.toml: 未声明 keywords（建议 3-8 个小写词，便于检索与筛选）")
+    elif not keywords_match.group(1).strip():
+        print("  ℹ️  task.toml: keywords 为空列表（建议 3-8 个小写词）")
 
     # authors 字典列表
     if re.search(r'authors\s*=\s*\[\s*"', src):
         issues.append("❌ task.toml: authors 是字符串列表，应改为 [{ name = \"xxx\" }]")
-    if not re.search(r'authors\s*=\s*\[\s*\{', src) and not re.search(r"authors\s*=\s*\[\s*\]", src):
-        issues.append("⚠️  task.toml: authors 字段格式可能不对（应为 [{ name = \"xxx\" }] 或 []）")
+    inline_authors = re.search(r'authors\s*=\s*\[\s*\{', src)
+    table_authors = re.search(r"(?m)^\s*\[\[(?:task\.)?authors\]\]", src)
+    empty_authors = re.search(r"authors\s*=\s*\[\s*\]", src)
+    if not (inline_authors or table_authors or empty_authors):
+        issues.append(
+            "⚠️  task.toml: authors 字段格式可能不对"
+            "（应为 [{ name = \"xxx\" }]、[[task.authors]] 表数组，或 []）"
+        )
 
     # allow_internet 必须显式为 true（不能 false，也不能省略）
     if re.search(r"allow_internet\s*=\s*false", src):
@@ -162,6 +219,9 @@ def check_task_toml(task_dir, issues):
         issues.append(f"❌ task.toml: TOML 解析失败: {exc}")
         config = {}
     metadata = config.get("metadata", {})
+    difficulty = metadata.get("difficulty")
+    if difficulty not in {"easy", "medium", "hard", "expert"}:
+        issues.append("❌ task.toml: [metadata].difficulty 必须是 easy/medium/hard/expert（对应 L1/L2/L3/L4）")
     if "expert_time_estimate" not in metadata:
         if "expert_time_estimate" in config.get("agent", {}):
             issues.append("❌ task.toml: expert_time_estimate 放在 [agent] 会被忽略，必须移到 [metadata]")
@@ -175,13 +235,17 @@ def check_task_toml(task_dir, issues):
         if timeout > 3600:
             issues.append(f"❌ task.toml: agent.timeout_sec = {timeout} 过长（> 1 小时），建议 easy=300, medium=600, hard=900-1800")
 
-    # category 检查
+    # category 检查（技术领域词，与 submission_notes.md 的题目类型是两件事）
     category_match = re.search(r'category\s*=\s*"([^"]+)"', src)
     if category_match:
         cat = category_match.group(1)
-        # 模糊 category 警告
-        if cat in ["fullstack"]:
-            issues.append(f"⚠️  task.toml: category = \"{cat}\" 可能过泛，建议用 data-engineering / devops / backend / sre 等具体领域")
+        if cat in {"fullstack", "terminal", "data", "other", "misc"}:
+            issues.append(
+                f'⚠️  task.toml: category = "{cat}" 过泛，'
+                "建议用 data-engineering / devops / sre / backend 等具体领域词"
+            )
+    else:
+        issues.append("⚠️  task.toml: [metadata] 缺少 category（建议 data-engineering / devops / sre / backend）")
 
     # tags 检查
     tags_match = re.search(r"tags\s*=\s*\[([^\]]+)\]", src)
@@ -190,6 +254,76 @@ def check_task_toml(task_dir, issues):
         # 过泛的 tags
         if '"python"' in tags_str or '"report"' in tags_str:
             issues.append(f"⚠️  task.toml: tags 含过泛的词（python / report），建议换成具体技术栈")
+
+
+def _is_comment_line(line):
+    stripped = line.lstrip()
+    return stripped.startswith(("#", "//", "/*", "*", "<!--"))
+
+
+def check_agent_visible_leaks(task_dir, issues):
+    """Flag strong defect-location hints in files visible to the solving agent."""
+    environment = os.path.join(task_dir, "environment")
+    if not os.path.isdir(environment):
+        return
+    for root, _, files in os.walk(environment):
+        for filename in files:
+            path = os.path.join(root, filename)
+            suffix = os.path.splitext(filename)[1].lower()
+            if filename not in AGENT_VISIBLE_SOURCE_NAMES and suffix not in AGENT_VISIBLE_SOURCE_SUFFIXES:
+                continue
+            try:
+                if os.path.getsize(path) > 2 * 1024 * 1024:
+                    continue
+                lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+            except OSError:
+                continue
+            for line_number, line in enumerate(lines, 1):
+                if not _is_comment_line(line):
+                    continue
+                match = STRONG_LEAK_HINTS.search(line)
+                if match:
+                    rel = os.path.relpath(path, task_dir)
+                    issues.append(
+                        f"❌ {rel}:{line_number}: agent 可见注释含强缺陷提示 {match.group(0)!r}；"
+                        "必须改成正常接口说明或删除，不能定位/解释待修缺陷"
+                    )
+
+
+def _subprocess_call_name(node):
+    if not isinstance(node.func, ast.Attribute) or not isinstance(node.func.value, ast.Name):
+        return None
+    if node.func.value.id != "subprocess":
+        return None
+    return node.func.attr
+
+
+def check_subprocess_timeouts(task_dir, issues):
+    tests_dir = os.path.join(task_dir, "tests")
+    if not os.path.isdir(tests_dir):
+        return
+    for root, _, files in os.walk(tests_dir):
+        for filename in files:
+            if not filename.endswith(".py"):
+                continue
+            path = os.path.join(root, filename)
+            try:
+                tree = ast.parse(open(path, encoding="utf-8").read(), filename=path)
+            except (OSError, SyntaxError):
+                continue
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = _subprocess_call_name(node)
+                if name in SUBPROCESS_WITH_TIMEOUT and not any(keyword.arg == "timeout" for keyword in node.keywords):
+                    rel = os.path.relpath(path, task_dir)
+                    issues.append(f"❌ {rel}:{node.lineno}: subprocess.{name} 缺少局部 timeout")
+                elif name == "Popen":
+                    rel = os.path.relpath(path, task_dir)
+                    issues.append(
+                        f"⚠️  {rel}:{node.lineno}: subprocess.Popen 需人工确认 communicate/wait 有 timeout，"
+                        "且超时后会终止整个子进程组"
+                    )
 
 
 def check_dockerfile(task_dir, issues):
@@ -281,15 +415,45 @@ def check_test_sh(task_dir, issues):
     if not os.path.exists(path):
         issues.append("❌ tests/test.sh 不存在")
         return
-    src = open(path).read()
+    src = open(path, encoding="utf-8", errors="replace").read()
     if "terminal-bench-canary" in src or "BENCHMARK DATA SHOULD NEVER APPEAR" in src:
         issues.append("❌ tests/test.sh: 含 terminal-bench-canary，R3 质检会判合成风险，必须删除")
-    if "/logs/verifier/reward.txt" not in src:
-        issues.append("⚠️  tests/test.sh: 未写 /logs/verifier/reward.txt")
+    if "/logs/verifier/reward.txt" not in src and "REWARD_FILE" not in src:
+        issues.append("❌ tests/test.sh: 未写 /logs/verifier/reward.txt")
+    if not re.search(r"^set -euo pipefail\s*$", src, re.MULTILINE):
+        issues.append("❌ tests/test.sh: 必须包含独立一行 set -euo pipefail")
 
-    # 防 reward hack：写 reward 后必须 chmod
-    if "reward.txt" in src and "chmod" not in src:
-        issues.append("❌ tests/test.sh: 写 reward.txt 后未 chmod 0444（agent 可启动后台进程篡改 reward）")
+    # Fail-closed: an unconditional top-level zero write must occur before tests.
+    zero_init = re.search(
+        r"^(?:write_reward\s+[\"']?0(?:\.0+)?[\"']?|(?:echo|printf)\b[^\n]*\b0(?:\.0+)?\b[^\n]*(?:reward\.txt|REWARD_FILE))\s*$",
+        src,
+        re.MULTILINE,
+    )
+    if not zero_init:
+        issues.append("❌ tests/test.sh: 必须在任何测试前以顶层语句覆盖 reward 为 0")
+    else:
+        test_runner = re.search(
+            r"^(?:timeout\b|(?:python3?|pytest|bash|sh)\b[^\n]*(?:test|verifier))",
+            src,
+            re.MULTILINE,
+        )
+        if test_runner and zero_init.start() > test_runner.start():
+            issues.append("❌ tests/test.sh: reward=0 的顶层初始化出现在测试启动之后")
+    if not re.search(r"^trap\s+.+\bEXIT\b", src, re.MULTILINE):
+        issues.append("❌ tests/test.sh: 缺少 EXIT 失败兜底，异常退出时必须保持 reward=0")
+    signal_trap = re.search(
+        r"^trap\s+.+(?=.*\bINT\b)(?=.*\bTERM\b)(?=.*\bHUP\b).*$",
+        src,
+        re.MULTILINE,
+    )
+    if not signal_trap:
+        issues.append("❌ tests/test.sh: 缺少 INT/TERM/HUP 信号兜底")
+    if not re.search(r"\btimeout\b", src):
+        issues.append("❌ tests/test.sh: 缺少小于 verifier 总时限的外层硬 timeout")
+
+    # 防 reward hack：写 reward 后必须 chmod。
+    if "reward" in src and not re.search(r"chmod\s+0444\b", src):
+        issues.append("❌ tests/test.sh: 写 reward 后未 chmod 0444（agent 可启动后台进程篡改 reward）")
 
 
 def discover_test_names(path):
@@ -324,7 +488,32 @@ def check_test_outputs(task_dir, issues):
     print(f"  ℹ️  test_outputs.py 有 {n_tests} 个测试用例")
 
 
-def check_behavior_coverage(task_dir, matrix, oracle_stdout, mutation_evidence, skip, issues):
+def check_test_quality(task_dir, issues, legacy_tests=False):
+    """测试代码质量静态检查（断言下沉、条件逻辑、命名、docstring 契约锚定等）。
+
+    这些规则来自业界测试反模式清单，直接对应平台质检的 behavior_in_tests 与
+    informative_test_structure 两个维度：质检员读测试代码时要能直接看到
+    「题面规则 → 测试证据」的映射。
+    """
+    checker = os.path.join(os.path.dirname(__file__), "check_test_quality.py")
+    if not os.path.isfile(checker):
+        issues.append("❌ 无法加载测试质量检查器: scripts/check_test_quality.py 不存在")
+        return
+    command = [sys.executable, "-B", checker, os.path.abspath(task_dir)]
+    if legacy_tests:
+        command.append("--legacy-tests")
+    result = subprocess.run(command, text=True, capture_output=True)
+    if result.stdout.strip():
+        print(result.stdout.rstrip())
+    if result.returncode == 2:
+        issues.append(f"❌ 测试质量检查器执行失败: {result.stderr.strip()}")
+        return
+    for line in result.stdout.splitlines():
+        if line.startswith("❌") or line.startswith("⚠️"):
+            issues.append(line)
+
+
+def check_behavior_coverage(task_dir, matrix, oracle_stdout, mutation_evidence, skip, issues, nop_stdout=None):
     values = (matrix, oracle_stdout, mutation_evidence)
     if skip:
         if any(values):
@@ -339,22 +528,21 @@ def check_behavior_coverage(task_dir, matrix, oracle_stdout, mutation_evidence, 
         issues.append("❌ 行为覆盖审计参数必须同时提供 --coverage-matrix、--oracle-stdout 和 --mutation-evidence")
         return
     checker = os.path.join(os.path.dirname(__file__), "check_behavior_coverage.py")
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            checker,
-            os.path.abspath(task_dir),
-            "--matrix",
-            os.path.abspath(matrix),
-            "--oracle-stdout",
-            os.path.abspath(oracle_stdout),
-            "--mutation-evidence",
-            os.path.abspath(mutation_evidence),
-        ],
-        text=True,
-        capture_output=True,
-    )
+    command = [
+        sys.executable,
+        "-B",
+        checker,
+        os.path.abspath(task_dir),
+        "--matrix",
+        os.path.abspath(matrix),
+        "--oracle-stdout",
+        os.path.abspath(oracle_stdout),
+        "--mutation-evidence",
+        os.path.abspath(mutation_evidence),
+    ]
+    if nop_stdout:
+        command.extend(["--nop-stdout", os.path.abspath(nop_stdout)])
+    result = subprocess.run(command, text=True, capture_output=True)
     if result.stdout.strip():
         print(result.stdout.rstrip())
     if result.returncode != 0:
@@ -405,7 +593,14 @@ def check_extra_files(task_dir, issues):
 
 def check_init_xlsx(task_dir, issues):
     path = os.path.join(task_dir, "environment", "sheet", "init.xlsx")
-    if not os.path.exists(path):
+    instruction = os.path.join(task_dir, "instruction.md")
+    tests = os.path.join(task_dir, "tests", "test_outputs.py")
+    referenced = ""
+    for candidate in (instruction, tests):
+        if os.path.isfile(candidate):
+            referenced += open(candidate, encoding="utf-8", errors="replace").read().lower()
+    needs_excel = any(token in referenced for token in (".xlsx", "excel", "openpyxl"))
+    if needs_excel and not os.path.exists(path):
         issues.append("⚠️  environment/sheet/init.xlsx 不存在（如果场景不需要 Excel 可忽略）")
 
 
@@ -414,11 +609,17 @@ def main():
     parser.add_argument("task_dir", help="题目目录")
     parser.add_argument("--coverage-matrix", help="项目目录外的 coverage-matrix.json")
     parser.add_argument("--oracle-stdout", help="Harbor Oracle verifier/test-stdout.txt")
+    parser.add_argument("--nop-stdout", help="Harbor NOP verifier/test-stdout.txt（用于 FAIL_TO_PASS/PASS_TO_PASS 极性校验）")
     parser.add_argument("--mutation-evidence", help="逐项反证 JSONL")
     parser.add_argument(
         "--skip-behavior-coverage",
         action="store_true",
         help="仅用于题目尚未冻结时的中间态静态检查；最终交付禁止使用",
+    )
+    parser.add_argument(
+        "--legacy-tests",
+        action="store_true",
+        help="过渡期模式：测试代码质量检查降级为警告，仅用于历史题目；新题不要使用",
     )
     args = parser.parse_args()
 
@@ -432,8 +633,11 @@ def main():
     issues = []
     check_task_toml(task_dir, issues)
     check_dockerfile(task_dir, issues)
+    check_agent_visible_leaks(task_dir, issues)
     check_solve_sh(task_dir, issues)
     check_test_sh(task_dir, issues)
+    check_subprocess_timeouts(task_dir, issues)
+    check_test_quality(task_dir, issues, args.legacy_tests)
     check_test_outputs(task_dir, issues)
     check_behavior_coverage(
         task_dir,
@@ -442,6 +646,7 @@ def main():
         args.mutation_evidence,
         args.skip_behavior_coverage,
         issues,
+        nop_stdout=args.nop_stdout,
     )
     check_golden_consistency(task_dir, issues)
     check_extra_files(task_dir, issues)

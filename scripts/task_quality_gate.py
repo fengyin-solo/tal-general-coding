@@ -12,10 +12,14 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 
@@ -25,12 +29,147 @@ FORBIDDEN_TEST_PATTERNS = (
     (re.compile(r"sitecustomize", re.IGNORECASE), "不得使用 sitecustomize 注入测试故障"),
     (re.compile(r"PYTHONPATH\s*=|os\.environ\[['\"]PYTHONPATH", re.IGNORECASE), "不得通过 PYTHONPATH 注入测试故障"),
     (re.compile(r"os\.(?:replace|rename|unlink)\s*=|shutil\.(?:move|rmtree)\s*=", re.IGNORECASE), "不得 monkey patch 文件系统调用"),
-    (re.compile(r"sys\.modules\[|builtins\.[A-Za-z_]\w*\s*=", re.IGNORECASE), "不得替换模块或内建函数作为故障注入"),
+    (re.compile(r"sys\.modules\[[^\]]*\]\s*=|builtins\.[A-Za-z_]\w*\s*=", re.IGNORECASE), "不得替换模块或内建函数作为故障注入"),
 )
 REQUIRED_FILES = (
     "task.toml", "instruction.md", "environment/Dockerfile",
-    "solution/solve.sh", "tests/test.sh", "tests/test_outputs.py",
+    "solution/solve.sh", "tests/test.sh",
 )
+RECOMMENDED_FILES = ("tests/test_outputs.py",)
+# 本机已验证路径（见 references/local_environment.md）；可用 --harbor-root / --uv-bin 或环境变量覆盖。
+HARBOR_ROOT_DEFAULT = Path("/Users/fengyin/Desktop/hl-harbor")
+UV_BIN_DEFAULT = Path("/Users/fengyin/.local/bin/uv")
+CHECKSUM_TIMEOUT_SEC = 300
+RECHECK_TRIAL_TIMEOUT_SEC = 3600
+
+
+def load_mutation_records(path: Path, issues: list[str]) -> list[dict]:
+    if not path or not path.is_file():
+        return []
+    records = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        issue(issues, f"反证证据无法读取: {exc}")
+        return []
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("behavior_id"), str):
+            records.append(value)
+    return records
+
+
+def apply_mutation_patch(work: Path, patch_text: str) -> bool:
+    with tempfile.NamedTemporaryFile("w", suffix=".patch", delete=False, encoding="utf-8") as handle:
+        handle.write(patch_text)
+        patch_file = handle.name
+    try:
+        for strip in ("-p1", "-p0"):
+            # --batch 必须加：否则 patch 在无法确定目标文件时会交互式提问并挂住
+            dry = subprocess.run(
+                ["patch", strip, "--batch", "--forward", "--dry-run", "--silent", "-i", patch_file],
+                cwd=str(work), text=True, capture_output=True, timeout=60,
+            )
+            if dry.returncode == 0:
+                subprocess.run(
+                    ["patch", strip, "--batch", "--forward", "--silent", "-i", patch_file],
+                    cwd=str(work), text=True, capture_output=True, timeout=60, check=True,
+                )
+                return True
+        return False
+    finally:
+        Path(patch_file).unlink(missing_ok=True)
+
+
+def recheck_mutations(task: Path, args, issues: list[str]):
+    """对随机抽样的反证做真实重跑：应用变异后跑 Oracle，reward 必须不等于 1.0。
+
+    反证证据里的 exit_code、mutation_sha256、输出文件都是出题人自述，门禁只能校验
+    它们互相自洽。抽样重跑是唯一能证明「这条变异真的会让验收失败」的手段，也是让
+    「编造反证」从稳赢变成赌博的关键。抽样用系统随机源，事前不可预测。
+    """
+    count = args.recheck_mutations
+    if count <= 0:
+        print("  ℹ️  已跳过反证抽样重跑（--recheck-mutations 0）；L3-L4 建议保留抽样")
+        return
+    if not args.mutation_evidence:
+        return
+    records = load_mutation_records(Path(args.mutation_evidence), issues)
+    if not records:
+        issue(issues, "反证抽样重跑失败：无法从 mutation evidence 读取任何记录")
+        return
+
+    root, uv = resolve_harbor_tooling(args, issues)
+    if root is None or uv is None:
+        return
+
+    sample = random.SystemRandom().sample(records, min(count, len(records)))
+    print(f"  ℹ️  反证抽样重跑 {len(sample)}/{len(records)} 项: {[r['behavior_id'] for r in sample]}")
+
+    for record in sample:
+        behavior_id = record["behavior_id"]
+        patch_text = record.get("mutation_patch")
+        if not isinstance(patch_text, str) or not patch_text.strip():
+            issue(issues, f"{behavior_id}: 抽样重跑失败，缺少 mutation_patch")
+            continue
+        with tempfile.TemporaryDirectory() as tmpdir:
+            work = Path(tmpdir) / "task"
+            trials_dir = Path(tmpdir) / "trials"
+            trial_name = f"recheck-{behavior_id.lower()}-{os.getpid()}"
+            try:
+                shutil.copytree(task, work)
+            except OSError as exc:
+                issue(issues, f"{behavior_id}: 抽样重跑无法复制题目: {exc}")
+                continue
+            if not apply_mutation_patch(work, patch_text):
+                issue(issues, f"{behavior_id}: 抽样重跑无法应用 mutation_patch")
+                continue
+            try:
+                run = subprocess.run(
+                    [
+                        str(uv), "run", "harbor", "trial", "start",
+                        "-p", str(work), "-a", "oracle",
+                        "--trial-name", trial_name,
+                        "--trials-dir", str(trials_dir),
+                    ],
+                    cwd=str(root), text=True, capture_output=True,
+                    timeout=RECHECK_TRIAL_TIMEOUT_SEC,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                issue(issues, f"{behavior_id}: 抽样重跑执行失败: {exc}")
+                continue
+            result_path = trials_dir / trial_name / "result.json"
+            if not result_path.is_file():
+                tail = (run.stderr or run.stdout).strip().splitlines()
+                issue(
+                    issues,
+                    f"{behavior_id}: 抽样重跑未产出 result.json"
+                    f"（{tail[-1] if tail else 'no output'}）",
+                )
+                continue
+            data = json.loads(result_path.read_text(encoding="utf-8"))
+            rewards = (data.get("verifier_result") or {}).get("rewards") or {}
+            if not rewards:
+                issue(issues, f"{behavior_id}: 抽样重跑 verifier 未产出 rewards")
+                continue
+            key = args.reward_key if args.reward_key in rewards else (
+                "reward" if "reward" in rewards else next(iter(rewards))
+            )
+            value = rewards[key]
+            if Decimal(str(value)) == Decimal("1.0"):
+                issue(
+                    issues,
+                    f"{behavior_id}: 抽样重跑未能复现反证 —— 应用该变异后 Oracle 仍拿到 "
+                    f"reward=1.0（key={key}）。该变异没有真实击穿任何验收断言，"
+                    "反证记录不可信。",
+                )
+            else:
+                print(f"  ✅ {behavior_id}: 抽样重跑复现成功（reward={value}）")
 
 
 def sha256(path: Path) -> str:
@@ -59,6 +198,9 @@ def scan_required_files(task: Path, issues: list[str]):
     for relative in REQUIRED_FILES:
         if not (task / relative).is_file():
             issue(issues, f"缺少必需文件: {relative}")
+    for relative in RECOMMENDED_FILES:
+        if not (task / relative).is_file():
+            print(f"  ℹ️  建议补充 {relative}（非 pytest 型 verifier 可忽略）")
 
 
 def scan_forbidden_artifacts(task: Path, issues: list[str]):
@@ -83,22 +225,41 @@ def scan_test_injection(task: Path, issues: list[str]):
 
 
 def scan_test_shell(task: Path, issues: list[str]):
+    """只做 check_submission.py 未覆盖的结构检查，避免同一条规则两处实现。
+
+    fail-closed 的完整判定（顶层写 0、EXIT/信号兜底、外层 timeout）由
+    check_submission.py 负责，这里只保留独立的结构性约束。
+    """
     path = task / "tests/test.sh"
     if not path.is_file():
         return
     text = path.read_text(encoding="utf-8", errors="replace")
     if not re.search(r"^set -euo pipefail\s*$", text, re.MULTILINE):
         issue(issues, "tests/test.sh 必须包含独立一行 set -euo pipefail")
-    reward = text.find("reward.txt")
-    chmod = text.find("chmod 0444")
-    if reward < 0 or chmod < 0 or chmod < reward:
-        issue(issues, "tests/test.sh 必须在写入 reward.txt 后立即 chmod 0444")
-    if "trap" in text and "write_reward 0.0" not in text and "reward" in text:
-        issue(issues, "tests/test.sh 有 reward 写入但没有明确失败兜底")
+
+    # 按行定位真正的写入与 chmod，避免注释里先出现的路径把顺序判断带偏。
+    write_line = None
+    chmod_line = None
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if write_line is None and re.search(r">\s*[\"']?[^\s\"']*reward\.(?:txt|json)", stripped):
+            write_line = number
+        if chmod_line is None and re.search(r"\bchmod\s+0?444\b", stripped):
+            chmod_line = number
+    if write_line is None:
+        issue(issues, "tests/test.sh 未发现写入 reward.txt / reward.json 的语句")
+    elif chmod_line is None:
+        issue(issues, "tests/test.sh 写入 reward 后必须 chmod 0444，防止后台进程篡改")
+    elif chmod_line < write_line:
+        issue(issues, "tests/test.sh 的 chmod 0444 出现在 reward 写入之前，无法防止篡改")
 
 
 def run_checker(task: Path, stage: str, args, issues: list[str]):
     command = [sys.executable, "-B", str(SCRIPT_DIR / "check_submission.py"), str(task)]
+    if args.legacy_tests:
+        command.append("--legacy-tests")
     if stage in {"design", "contract"}:
         command.append("--skip-behavior-coverage")
     else:
@@ -110,6 +271,10 @@ def run_checker(task: Path, stage: str, args, issues: list[str]):
             "--oracle-stdout", str(args.oracle_stdout),
             "--mutation-evidence", str(args.mutation_evidence),
         ])
+        if args.nop_stdout:
+            command.extend(["--nop-stdout", str(args.nop_stdout)])
+        else:
+            print("  ℹ️  未提供 --nop-stdout：跳过 FAIL_TO_PASS / PASS_TO_PASS 双向极性校验")
     result = subprocess.run(command, text=True, capture_output=True)
     if result.stdout:
         print(result.stdout.rstrip())
@@ -138,12 +303,42 @@ def run_contract_audit(task: Path, stage: str, args, issues: list[str]):
         issue(issues, f"contract_audit.py 未通过（stage={stage}, exit={result.returncode}）")
 
 
+def find_dataset_generators(task: Path) -> list[Path]:
+    """识别题目内会产出数据的生成脚本。
+
+    不只看 generate*.py：命名习惯差异很大（gen_dirty / make_data / build_dataset /
+    inject_dirty …），漏判会让数据确定性与模板化风险完全不被检查。
+    """
+    environment = task / "environment"
+    if not environment.is_dir():
+        return []
+    name_pattern = re.compile(r"(?:gen|make|build|create|inject|seed|generate)", re.IGNORECASE)
+    write_pattern = re.compile(
+        r"to_excel|\.save\(|json\.dump|\.to_csv|\.write_text\(|open\([^)]*['\"][wa]",
+    )
+    found = []
+    for path in sorted(environment.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in {".py", ".sh"}:
+            continue
+        if name_pattern.search(path.name):
+            found.append(path)
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if write_pattern.search(text):
+            found.append(path)
+    return found
+
+
 def run_dataset_profile(task: Path, stage: str, args, issues: list[str]):
     if stage not in {"evidence", "final"}:
         return
-    generators = list((task / "environment").glob("generate*.py")) if (task / "environment").is_dir() else []
+    generators = find_dataset_generators(task)
     if generators and not args.dataset_root:
-        issue(issues, "题目包含生成器，evidence/final 阶段必须提供 --dataset-root 进行实际数据画像")
+        names = ", ".join(str(path.relative_to(task)) for path in generators[:3])
+        issue(issues, f"题目包含数据生成器（{names}），evidence/final 阶段必须提供 --dataset-root 进行实际数据画像")
         return
     if not args.dataset_root:
         return
@@ -199,7 +394,14 @@ def validate_project_id(task: Path, stage: str, supplied: str | None, issues: li
 
 
 def scan_evidence_paths(args, issues: list[str]):
-    for label, value in (("coverage matrix", args.coverage_matrix), ("Oracle stdout", args.oracle_stdout), ("mutation evidence", args.mutation_evidence)):
+    for label, value in (
+        ("coverage matrix", args.coverage_matrix),
+        ("Oracle stdout", args.oracle_stdout),
+        ("NOP stdout", args.nop_stdout),
+        ("Oracle result", args.oracle_result),
+        ("NOP result", args.nop_result),
+        ("mutation evidence", args.mutation_evidence),
+    ):
         if not value or not Path(value).is_file():
             issue(issues, f"缺少 {label}: {value or '<未提供>'}")
     if args.coverage_matrix:
@@ -210,6 +412,203 @@ def scan_evidence_paths(args, issues: list[str]):
             issue(issues, "coverage matrix 必须记录 reviewed_atomicity=true")
         if isinstance(matrix, dict) and not matrix.get("reviewed_category_mapping"):
             issue(issues, "coverage matrix 必须记录 reviewed_category_mapping=true")
+
+
+def read_harbor_result(path: Path, label: str, issues: list[str], reward_key: str | None = None):
+    data = load_json(path, label, issues)
+    if not isinstance(data, dict):
+        if data is not None:
+            issue(issues, f"{label} 顶层必须是 JSON 对象")
+        return None
+    try:
+        rewards = data["verifier_result"]["rewards"]
+        checksum = data["task_checksum"]
+    except (KeyError, TypeError):
+        issue(issues, f"{label} 缺少 verifier_result.rewards 或 task_checksum（verifier 可能未运行）")
+        return None
+    if not isinstance(rewards, dict) or not rewards:
+        issue(issues, f"{label} verifier_result.rewards 必须是非空对象")
+        return None
+
+    # Harbor 的 rewards 是 dict[str, float|int]：reward.txt 解析为 {"reward": x}，
+    # reward.json 则是任务自定义的带标签指标集合（如 {"accuracy": .9, "runtime_sec": 1.2}）。
+    if reward_key:
+        if reward_key not in rewards:
+            issue(issues, f"{label} 未找到 --reward-key={reward_key!r}；实际键: {sorted(rewards)}")
+            return None
+        raw_reward = rewards[reward_key]
+    elif "reward" in rewards:
+        raw_reward = rewards["reward"]
+    elif len(rewards) == 1:
+        only_key = next(iter(rewards))
+        print(f"  ℹ️  {label} 采用单键 rewards[{only_key!r}] 作为主指标（未指定 --reward-key）")
+        raw_reward = rewards[only_key]
+    else:
+        issue(
+            issues,
+            f"{label} rewards 含多个键 {sorted(rewards)}，"
+            "必须用 --reward-key 指定主指标，否则无法判定 Oracle=1.0 / NOP=0.0",
+        )
+        return None
+
+    if isinstance(raw_reward, bool) or not isinstance(raw_reward, (int, float, str)):
+        issue(issues, f"{label} reward 必须是有限数值")
+        return None
+    try:
+        reward = Decimal(str(raw_reward))
+    except InvalidOperation:
+        issue(issues, f"{label} reward 不是有效数值: {raw_reward!r}")
+        return None
+    if not reward.is_finite():
+        issue(issues, f"{label} reward 必须是有限数值: {raw_reward!r}")
+        return None
+    if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        issue(issues, f"{label} task_checksum 必须是 64 位小写十六进制字符串")
+        return None
+    return reward, checksum
+
+
+def declared_difficulty(task: Path) -> str | None:
+    path = task / "task.toml"
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8", errors="replace")
+    section = re.search(r"(?ms)^\[metadata\]\s*(.*?)(?=^\[|\Z)", text)
+    if not section:
+        return None
+    match = re.search(r'(?m)^difficulty\s*=\s*["\']([^"\']+)["\']', section.group(1))
+    return match.group(1).strip() if match else None
+
+
+def validate_agent_calibration(task: Path, args, issues: list[str], local_checksum: str | None):
+    """L3-L4 必须附一次真实 agent 未满分的证据。
+
+    NOP=0 只能证明「什么都不做拿不到分」，完全不能证明题目难 —— 一道简单题同样
+    NOP=0。而结算金额与难度绑定（L3-L4 = 800），没有验证的难度自评会被系统性推高。
+    这里要求一次真实 agent 的 trial 结果：reward < 1.0 才算「确实难住了模型」。
+    """
+    difficulty = declared_difficulty(task)
+    if difficulty not in {"hard", "expert"}:
+        return
+    if not args.agent_result:
+        issue(
+            issues,
+            f"[metadata].difficulty={difficulty}（对应 L3-L4）必须提供一次真实 agent 的 trial "
+            "result.json（--agent-result），用于证明题目确实难住了模型；NOP=0 不能替代",
+        )
+        return
+    agent_path = Path(args.agent_result)
+    if not agent_path.is_file():
+        issue(issues, f"缺少真实 agent 证据: {agent_path}")
+        return
+    parsed = read_harbor_result(agent_path, "Agent 难度校准 result", issues, args.reward_key)
+    if parsed is None:
+        return
+    reward, checksum = parsed
+    if local_checksum is not None and checksum != local_checksum:
+        issue(
+            issues,
+            "真实 agent 证据与当前题目内容不一致："
+            f"证据 task_checksum={checksum}，本地 dirhash={local_checksum}",
+        )
+    if reward >= Decimal("1.0"):
+        issue(
+            issues,
+            f"真实 agent 拿到了满分（reward={reward}），说明题目达不到 {difficulty} 档；"
+            "请提高难度或下调 difficulty 并同步调整结算档位",
+        )
+    else:
+        print(f"  ✅ 难度校准：真实 agent 未满分（reward={reward}），与 difficulty={difficulty} 相称")
+
+
+def resolve_harbor_tooling(args, issues: list[str]):
+    """定位 Harbor 根目录与 uv，用于按 Harbor 自身算法计算题目 checksum。"""
+    root = Path(args.harbor_root).expanduser() if args.harbor_root else None
+    if root is None:
+        env_root = os.environ.get("TAL_HARBOR_ROOT")
+        root = Path(env_root).expanduser() if env_root else HARBOR_ROOT_DEFAULT
+    uv = Path(args.uv_bin).expanduser() if args.uv_bin else None
+    if uv is None:
+        env_uv = os.environ.get("TAL_UV_BIN")
+        uv = Path(env_uv).expanduser() if env_uv else UV_BIN_DEFAULT
+    if not root.is_dir():
+        issue(issues, f"无法定位 Harbor 根目录: {root}（用 --harbor-root 或 TAL_HARBOR_ROOT 指定）")
+        return None, None
+    if not (uv.is_file() and os.access(uv, os.X_OK)):
+        issue(issues, f"无法定位可执行的 uv: {uv}（用 --uv-bin 或 TAL_UV_BIN 指定）")
+        return None, None
+    return root, uv
+
+
+def compute_local_task_checksum(task: Path, args, issues: list[str]):
+    """用 Harbor 自身的 Task.checksum（dirhash sha256）计算当前题目目录的校验和。
+
+    这是把「Oracle/NOP 证据」绑定到「当前交付内容」的唯一手段：
+    只比较 Oracle 与 NOP 两次的 checksum 只能证明两次跑的是同一份题，
+    无法发现跑完之后又改了题面、测试或环境。
+    """
+    root, uv = resolve_harbor_tooling(args, issues)
+    if root is None or uv is None:
+        return None
+    code = (
+        "import sys;"
+        "from harbor.models.task.task import Task;"
+        "print(Task(sys.argv[1]).checksum)"
+    )
+    try:
+        result = subprocess.run(
+            [str(uv), "run", "python", "-c", code, str(task)],
+            cwd=str(root), text=True, capture_output=True, timeout=CHECKSUM_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        issue(issues, f"计算题目 checksum 失败: {exc}")
+        return None
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        issue(issues, f"计算题目 checksum 失败: {detail[-1] if detail else 'unknown error'}")
+        return None
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    checksum = lines[-1] if lines else ""
+    if not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        issue(issues, f"题目 checksum 输出不合法: {checksum!r}")
+        return None
+    return checksum
+
+
+def validate_harbor_results(task: Path, args, issues: list[str]) -> str | None:
+    """校验 Oracle/NOP 证据，返回本地 checksum 供后续证据复用。"""
+    if not args.oracle_result or not args.nop_result:
+        return None
+    oracle_path = Path(args.oracle_result)
+    nop_path = Path(args.nop_result)
+    if not oracle_path.is_file() or not nop_path.is_file():
+        return None
+    oracle = read_harbor_result(oracle_path, "Oracle result", issues, args.reward_key)
+    nop = read_harbor_result(nop_path, "NOP result", issues, args.reward_key)
+    if oracle is None or nop is None:
+        return None
+    oracle_reward, oracle_checksum = oracle
+    nop_reward, nop_checksum = nop
+    if oracle_reward != Decimal("1.0"):
+        issue(issues, f"Oracle reward 必须严格等于 1.0，实际为 {oracle_reward}")
+    if nop_reward != Decimal("0.0"):
+        issue(issues, f"NOP reward 必须严格等于 0.0，实际为 {nop_reward}（任何正分都不能放行）")
+    if oracle_checksum != nop_checksum:
+        issue(issues, f"Oracle/NOP task_checksum 不一致: {oracle_checksum} != {nop_checksum}")
+        return None
+
+    # 关键：把证据绑定到当前目录内容。跑完 Oracle/NOP 后再改任何文件都会在这里暴露。
+    local_checksum = compute_local_task_checksum(task, args, issues)
+    if local_checksum is None:
+        return None
+    if local_checksum != oracle_checksum:
+        issue(
+            issues,
+            "当前题目内容与 Oracle/NOP 证据不一致："
+            f"本地 dirhash={local_checksum}，证据 task_checksum={oracle_checksum}。"
+            "题目在验证之后被修改过，必须从 evidence 阶段重跑 Oracle 与 NOP。",
+        )
+    return local_checksum
 
 
 def write_manifest(task: Path, args, issues: list[str], project_id: str | None):
@@ -229,12 +628,18 @@ def write_manifest(task: Path, args, issues: list[str], project_id: str | None):
         "files": files,
         "coverage_matrix": str(Path(args.coverage_matrix).resolve()) if args.coverage_matrix else None,
         "oracle_stdout": str(Path(args.oracle_stdout).resolve()) if args.oracle_stdout else None,
+        "oracle_result": str(Path(args.oracle_result).resolve()) if args.oracle_result else None,
+        "nop_result": str(Path(args.nop_result).resolve()) if args.nop_result else None,
+        "agent_result": str(Path(args.agent_result).resolve()) if args.agent_result else None,
         "mutation_evidence": str(Path(args.mutation_evidence).resolve()) if args.mutation_evidence else None,
         "evidence_sha256": {
             label: sha256(Path(value))
             for label, value in (
                 ("coverage_matrix", args.coverage_matrix),
                 ("oracle_stdout", args.oracle_stdout),
+                ("oracle_result", args.oracle_result),
+                ("nop_result", args.nop_result),
+                ("agent_result", args.agent_result),
                 ("mutation_evidence", args.mutation_evidence),
             )
             if value and Path(value).is_file()
@@ -251,11 +656,43 @@ def main() -> int:
     parser.add_argument("--stage", choices=STAGES, required=True)
     parser.add_argument("--coverage-matrix", type=Path)
     parser.add_argument("--oracle-stdout", type=Path)
+    parser.add_argument(
+        "--nop-stdout",
+        type=Path,
+        help="Harbor NOP 的 verifier/test-stdout.txt；用于 FAIL_TO_PASS/PASS_TO_PASS 双向极性校验，"
+             "evidence/final 阶段必填",
+    )
+    parser.add_argument("--oracle-result", type=Path, help="Harbor Oracle trial 的 result.json")
+    parser.add_argument("--nop-result", type=Path, help="Harbor NOP trial 的 result.json")
+    parser.add_argument(
+        "--agent-result",
+        type=Path,
+        help="真实 agent（非 oracle/nop）trial 的 result.json；difficulty 为 hard/expert 时必填，"
+             "要求 reward < 1.0 以证明题目确实难住了模型",
+    )
     parser.add_argument("--mutation-evidence", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--dataset-root", type=Path, help="生成器实际产出的隔离数据目录")
     parser.add_argument("--dataset-profile", type=Path, help="数据画像 JSON 输出路径")
     parser.add_argument("--project-id", help="用户认领后明确提供的正式项目编号；不会从目录名推断")
+    parser.add_argument(
+        "--reward-key",
+        help="rewards 含多个键时指定主指标（默认取 'reward'；单键时自动采用该键）",
+    )
+    parser.add_argument("--harbor-root", help="Harbor 仓库根目录；默认读 TAL_HARBOR_ROOT 或本机已验证路径")
+    parser.add_argument("--uv-bin", help="uv 可执行文件；默认读 TAL_UV_BIN 或本机已验证路径")
+    parser.add_argument(
+        "--recheck-mutations",
+        type=int,
+        default=3,
+        help="evidence/final 阶段随机抽样重跑的反证条数（默认 3；0 表示跳过，会打印提示）。"
+             "抽样重跑会真实应用变异并跑一次 Oracle trial，耗时较长",
+    )
+    parser.add_argument(
+        "--legacy-tests",
+        action="store_true",
+        help="过渡期模式：测试代码质量检查降级为警告，仅用于历史题目；新题不要使用",
+    )
     args = parser.parse_args()
     task = args.task_dir.expanduser().resolve()
     if not task.is_dir():
@@ -273,6 +710,9 @@ def main() -> int:
             issue(issues, "contract 阶段需要最终 instruction.md")
     if args.stage in {"evidence", "final"}:
         scan_evidence_paths(args, issues)
+        local_checksum = validate_harbor_results(task, args, issues)
+        validate_agent_calibration(task, args, issues, local_checksum)
+        recheck_mutations(task, args, issues)
     run_contract_audit(task, args.stage, args, issues)
     run_dataset_profile(task, args.stage, args, issues)
     run_checker(task, args.stage, args, issues)
