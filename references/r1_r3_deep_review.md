@@ -340,11 +340,11 @@ FROM python:3.13.15-slim-bookworm@sha256:...
 ```
 
 **推荐值**：
-- easy（L1）：`timeout_sec = 300`（5 分钟）
-- medium（L2）：`timeout_sec = 600`（10 分钟）
-- hard（L3-L4）：`timeout_sec = 900-1800`（15-30 分钟）
+- 所有新生成题目统一：`timeout_sec = 3600`（1 小时）
 
 **禁止**：超过 3600（1 小时）
+
+**T1 完成性补充（2026-10-12）**：所有新生成题目默认使用 `3600`，不要按难度下调到 300/600/900/1800。平台 T1 以 `AgentTimeoutError` 记为“作答未正常完成”，即使 Oracle/NOP 已通过也不能抵消。调整后必须真实跑一次 agent，并确认 `result.json` 的正常结束和 reward；3600 秒仍超时时应缩小任务或改善契约。
 
 ### 2. `expert_time_estimate` 必填
 
@@ -598,7 +598,7 @@ R2 质检把"逐 cell golden 比较"和"口径未锁定"判为**同根因**：
 
 **错误**：`Agent timeout very long: 21600.0s`（6 小时）
 
-**规则**：timeout_sec 必须与任务复杂度匹配，禁止 >3600。推荐 easy=300 / medium=600 / hard=900-1800。
+**规则**：新生成题目统一使用 timeout_sec=3600，禁止 >3600；3600 秒仍超时时应缩小任务或改善契约。
 
 ---
 

@@ -8,8 +8,8 @@
     python check_submission.py /absolute/path/to/task
 
 检查项：
-1. task.toml 合规（version 顶层 / authors 字典列表 / allow_internet 必须显式为 true / 含 expert_time_estimate / timeout 合理 / category 合理 / difficulty 合理）
-2. Dockerfile 合规（基础镜像锁 digest / 无 canary / 离线安装 / pip 包钉版本 pip_pinning）
+1. task.toml 合规（schema_version 顶层且 >= 1.3 / authors 字典列表 / allow_internet 必须显式为 true / 含 expert_time_estimate / timeout 合理 / category 合理 / difficulty 合理）
+2. Dockerfile 合规（基础镜像锁 digest / 无 canary / 离线安装 / pip 包钉版本 pip_pinning / deb 原生包多架构选择）
 3. agent 可见 starter 无 canary 或直接缺陷提示
 4. solve.sh 不引用 solution/ 之外的文件（solve_references）
 5. test.sh fail-closed：先写 0、EXIT/信号兜底、外层 timeout、最终只读
@@ -42,6 +42,21 @@ STRONG_LEAK_HINTS = re.compile(
     re.IGNORECASE,
 )
 SUBPROCESS_WITH_TIMEOUT = {"run", "call", "check_call", "check_output"}
+MIN_TASK_SCHEMA_VERSION = (1, 3)
+SCHEMA_VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?$")
+DEB_ARCH_PATTERN = re.compile(
+    r"_(amd64|arm64|armhf|armv7|i386|ppc64el|s390x|riscv64|all)\.deb$"
+)
+
+
+def parse_schema_version(value):
+    """Parse a numeric dotted schema version; return None when malformed."""
+    if not isinstance(value, str):
+        return None
+    match = SCHEMA_VERSION_PATTERN.fullmatch(value.strip())
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups(default="0"))
 
 
 TASK_CATEGORIES = {
@@ -148,24 +163,37 @@ def check_task_toml(task_dir, issues):
         issues.append("❌ task.toml 不存在")
         return
     src = open(path).read()
+    try:
+        config = tomllib.loads(src)
+    except tomllib.TOMLDecodeError as exc:
+        issues.append(f"❌ task.toml: TOML 解析失败: {exc}")
+        return
 
-    # 顶层版本字段：推荐 schema_version（Harbor 当前字段名，默认 "1.1"）；
-    # version 是 handle_version_rename 兼容的遗留别名，仍然可用但会覆盖 schema 版本。
-    if not re.search(r"^(?:schema_version|version)\s*=", src, re.MULTILINE):
-        issues.append("❌ task.toml: 缺少顶层 schema_version（推荐 schema_version = \"1.1\"；version 为遗留别名）")
-
-    # 版本字段不应在 [task] 里
-    task_section = re.search(r"\[task\]([^\[]*)", src, re.DOTALL)
-    if task_section and re.search(r"^\s*(?:schema_version|version)\s*=", task_section.group(1), re.MULTILINE):
-        issues.append("❌ task.toml: 版本字段不应放在 [task] 段里，必须在顶层")
-
-    if re.search(r'^version\s*=', src, re.MULTILINE) and not re.search(r'^schema_version\s*=', src, re.MULTILINE):
-        # 仅信息提示：version 是 handle_version_rename 兼容的别名，仍可正常工作，
-        # 不设为 warning 以免 final 阶段把兼容写法升级为错误。
-        print(
-            "  ℹ️  task.toml: 使用遗留字段 version；新题建议写顶层 schema_version = \"1.1\""
-            "（version 会被 handle_version_rename 重命名，并覆盖 schema 版本）"
+    # 平台要求 task.toml 顶层 schema_version >= 1.3。不能依赖本地旧 Harbor
+    # 默认的 1.1/1.2，也不能用 handle_version_rename 的遗留 version 别名。
+    if "version" in config:
+        issues.append(
+            "❌ task.toml: 新题禁止使用遗留 version 字段；"
+            "必须改为顶层 schema_version = \"1.3\" 或更高版本"
         )
+    if "schema_version" not in config:
+        issues.append("❌ task.toml: 缺少顶层 schema_version；平台要求至少为 1.3")
+    else:
+        schema_version = parse_schema_version(config.get("schema_version"))
+        if schema_version is None:
+            issues.append(
+                "❌ task.toml: schema_version 必须是 \"1.3\" 形式的数字点分字符串"
+            )
+        elif schema_version < MIN_TASK_SCHEMA_VERSION:
+            issues.append(
+                "❌ task.toml: schema_version 必须至少为 1.3，"
+                f"当前为 {config.get('schema_version')!r}"
+            )
+
+    # 版本字段不应在 [task] 里。
+    task_section = config.get("task")
+    if isinstance(task_section, dict) and ("schema_version" in task_section or "version" in task_section):
+        issues.append("❌ task.toml: 版本字段不应放在 [task] 段里，必须在顶层")
 
     # [task] 段整体可选（TaskConfig.task 是 PackageInfo | None，缺失时 Harbor 回退用目录名）。
     # 但一旦写了 [task]，name 就是 pydantic 必填字段且必须 org/name 格式。
@@ -212,12 +240,6 @@ def check_task_toml(task_dir, issues):
     elif not re.search(r"allow_internet\s*=\s*true", src):
         issues.append("❌ task.toml: 缺少 allow_internet = true（必须显式写出，不要省略）")
 
-    # 用结构化解析确认字段归属；放错 section 的字段可能被 Harbor 静默忽略。
-    try:
-        config = tomllib.loads(src)
-    except tomllib.TOMLDecodeError as exc:
-        issues.append(f"❌ task.toml: TOML 解析失败: {exc}")
-        config = {}
     metadata = config.get("metadata", {})
     difficulty = metadata.get("difficulty")
     if difficulty not in {"easy", "medium", "hard", "expert"}:
@@ -233,7 +255,12 @@ def check_task_toml(task_dir, issues):
     if agent_timeout_match:
         timeout = int(agent_timeout_match.group(1))
         if timeout > 3600:
-            issues.append(f"❌ task.toml: agent.timeout_sec = {timeout} 过长（> 1 小时），建议 easy=300, medium=600, hard=900-1800")
+            issues.append(f"❌ task.toml: agent.timeout_sec = {timeout} 过长（> 1 小时）；新生成题目统一使用 3600")
+        elif timeout != 3600:
+            issues.append(
+                f"⚠️  task.toml: agent.timeout_sec = {timeout}；"
+                "新生成题目统一设置为 3600"
+            )
 
     # category 检查（技术领域词，与 submission_notes.md 的题目类型是两件事）
     category_match = re.search(r'category\s*=\s*"([^"]+)"', src)
@@ -382,6 +409,40 @@ def check_dockerfile(task_dir, issues):
             if "==" not in tok and not tok.endswith(".whl") and not tok.endswith(".tar.gz"):
                 issues.append(f"❌ Dockerfile: pip 包未钉版本: {tok}（应写 pkg==x.y.z，pip_pinning 质检项会 fail）")
             i += 1
+
+    # 原生 deb 包必须覆盖本机与平台的常见架构，并按构建架构选择。
+    # 仅在本机 Apple Silicon 上跑通 Oracle 不能证明平台 amd64 构建可用。
+    deb_files = []
+    for root, _, files in os.walk(os.path.join(task_dir, "environment")):
+        deb_files.extend(os.path.join(root, name) for name in files if name.endswith(".deb"))
+    if deb_files:
+        deb_archs = set()
+        for deb_path in deb_files:
+            match = DEB_ARCH_PATTERN.search(os.path.basename(deb_path))
+            if not match:
+                rel = os.path.relpath(deb_path, task_dir)
+                issues.append(f"❌ Dockerfile: deb 资产文件名缺少可识别架构后缀: {rel}")
+                continue
+            deb_archs.add(match.group(1))
+
+        specific_archs = deb_archs - {"all"}
+        missing_archs = {"amd64", "arm64"} - specific_archs if specific_archs else set()
+        if missing_archs:
+            issues.append(
+                "❌ Dockerfile: deb 资产缺少架构 "
+                f"{', '.join(sorted(missing_archs))}；平台 amd64 与 Apple Silicon 本机 arm64 "
+                "都必须能构建，需同时打包两套同版本 deb"
+            )
+
+        uses_build_arch = "dpkg --print-architecture" in src or "TARGETARCH" in src
+        selects_build_arch = bool(
+            re.search(r"dpkg\s+-i[^\n]*\$\{?(?:ARCH|TARGETARCH)\}?", src)
+        )
+        if specific_archs and not (uses_build_arch and selects_build_arch):
+            issues.append(
+                "❌ Dockerfile: 安装 deb 时必须用 dpkg --print-architecture（或 TARGETARCH）"
+                "选择当前架构包，不能 dpkg -i *.deb"
+            )
 
     # /logs/verifier 权限
     if "/logs/verifier" not in src:

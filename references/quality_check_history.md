@@ -555,17 +555,59 @@ R2 质检把"题面没说清"分成 4 类：
 
 ---
 
+### 案例 38：`task.toml` schema 版本低于平台下限（2026-10-09）
+
+**现象**：平台以 `unsupported_schema_version` 拒绝提交，证据指向 `task.toml` 的 `schema_version = "1.1"`；要求至少为 `1.3`。
+
+**根因**：skill 仍以本机旧 Harbor 0.5.0 的默认值 `1.1` 为准，提交检查只确认版本字段存在，没有比较版本号，因此本地门禁无法发现平台侧失败。
+
+**修复**：顶层改为 `schema_version = "1.3"`；新题禁止遗留 `version` 别名。`check_submission.py` 改为结构化解析并强制 `schema_version >= 1.3`，文档、历史清单和平台字段表同步更新。
+
+**关键洞察**：本地 Harbor 能加载不等于平台愿意接收；平台版本下限必须由 skill 自己的硬门禁维护，不能依赖本地模型的默认值。
+
+---
+
+### 案例 39：本机 arm64 通过但平台 amd64 Oracle 构建失败（2026-10-09）
+
+**现象**：本机 Harbor Oracle `reward=1.0`，平台 Oracle 仍失败。跨架构复现显示 Dockerfile 的 `dpkg -i /opt/agent-debs/*.deb` 安装了 `arm64` 包，平台 `amd64` 报 `package architecture (arm64) does not match system (amd64)`。
+
+**根因**：本机是 Apple Silicon，Docker 默认构建 `linux/arm64`；平台通常是 `linux/amd64`。题内 deb 资产只有 arm64，且 Dockerfile 没有按 `dpkg --print-architecture` 选择包。本地 Oracle 通过只覆盖了宿主架构。
+
+**修复**：补齐同版本 `amd64` deb，Dockerfile 改成 `ARCH="$(dpkg --print-architecture)" && dpkg -i /opt/agent-debs/*_"${ARCH}".deb`；分别在 `linux/amd64` 与 `linux/arm64` 做 buildx 构建，并在两个镜像内运行 Oracle verifier。
+
+**关键洞察**：原生二进制资产的架构正确性是 Oracle 证据的一部分；`reward=1.0` 只对实际运行的架构成立，不能从 arm64 外推到平台 amd64。
+
+---
+
+### 案例 40：Oracle/NOP 通过但 T1 因 agent timeout 失败（2026-10-10）
+
+**现象**：平台 Oracle `1.000` 正常完成、NOP `0.000` 通过，但 General Coding T1 的 `DeepSeek V4 Pro` 与 `GLM 5.3 Flash` 两次都结论“未通过 / 作答未正常完成”，`AgentTimeoutError: Agent execution timed out after 900.0 seconds`。
+
+**根因**：`task.toml [agent].timeout_sec = 900`，而 hard L3-L4 的探索和实现需要更长预算；超时会让 T1 直接判 fail，即使该次运行或事后 verifier 能算出满分也不能抵消。
+
+**修复**：将 `[agent].timeout_sec` 提高到 1800，重新跑 Oracle/NOP/完成性 trial；不以放宽 verifier、删减断言或伪造 reward 的方式缩短 agent 路径。
+
+**关键洞察**：平台 T1 验证的是“评测 agent 能否在预算内正常结束”，不是只验证 Oracle。`AgentTimeoutError` 与 `completed` 是不同结论，T1 完成性证据必须单独保留。
+
+---
+
 ## 预防性自检清单（每次提交前必查）
 
 ```bash
 # 1. task.toml 合规
-grep -E '^version' task_xxx/task.toml  # version 必须在顶层
+grep -E '^schema_version\s*=\s*"1\.(3|4|5|6|7|8|9)(\.[0-9]+)?"' task_xxx/task.toml  # 必须 >= 1.3
+grep -E '^version\s*=' task_xxx/task.toml  # 新题应为空，禁止遗留别名
 grep -E 'authors.*\[' task_xxx/task.toml  # authors 必须是字典列表 [{ name = "xxx" }]
 grep -E 'allow_internet\s*=\s*true' task_xxx/task.toml  # 必须显式为 true（不要省略，不要 false）
+python3 /path/to/scripts/check_submission.py task_xxx --skip-behavior-coverage  # 结构化版本下限与静态红线
 
 # 2. Dockerfile 合规
 grep -E '^FROM' task_xxx/environment/Dockerfile  # 必须含补丁版本 + @sha256:
 grep -E 'pip install' task_xxx/environment/Dockerfile  # 必须用 --no-index 或钉版本 ==x.y.z
+find task_xxx/environment -name '*.deb' -print  # 有 deb 时文件名必须同时含 _amd64 与 _arm64
+grep -E 'dpkg --print-architecture|TARGETARCH' task_xxx/environment/Dockerfile  # 必须按架构选择包
+docker buildx build --platform linux/amd64 --load -f task_xxx/environment/Dockerfile -t task_xxx:amd64 task_xxx/environment
+docker buildx build --platform linux/arm64 --load -f task_xxx/environment/Dockerfile -t task_xxx:arm64 task_xxx/environment
 
 # 3. canary 检查
 grep -l "terminal-bench-canary" task_xxx/solution/solve.sh task_xxx/tests/test.sh task_xxx/environment/Dockerfile
@@ -585,6 +627,11 @@ source "$TAL_SKILL_ROOT/scripts/local_env.sh"
 cd "$TAL_HARBOR_ROOT" && "$TAL_UV_BIN" run harbor trial start -p "/absolute/path/to/task" -a oracle
 cd "$TAL_HARBOR_ROOT" && "$TAL_UV_BIN" run harbor trial start -p "/absolute/path/to/task" -a nop
 # 必须 Oracle reward = 1.0、NOP reward = 0.0，且两份 result.json 的 task_checksum 相同
+
+# 7. T1 完成性检查（hard/expert 必做）
+# result.json 的 exception_type 不得为 AgentTimeoutError；不能只看 reward
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print((d.get("exception_info") or {}).get("exception_type"))' \
+  /path/to/agent/result.json
 ```
 
 ---
@@ -593,10 +640,95 @@ cd "$TAL_HARBOR_ROOT" && "$TAL_UV_BIN" run harbor trial start -p "/absolute/path
 
 | 字段 | 正确写法 | 错误写法 |
 |---|---|---|
-| `task.toml` 的 `version` | 顶层 `version = "1.0"` | `[task]` 里 `version = "1.0"` |
+| `task.toml` 的 `schema_version` | 顶层 `schema_version = "1.3"` 或更高 | `1.0/1.1/1.2`、`[task]` 内写版本、使用 `version` 别名 |
 | `task.toml` 的 `authors` | `[{ name = "yuenlai" }]` | `["yuenlai"]` |
 | `task.toml` 的 `allow_internet` | 显式 `true` | `false` 或省略 |
 | `package_manifest` 路径 | 与 Dockerfile COPY 完全一致 | 拼写错（如 wheeks） |
 | Dockerfile 基础镜像 | `python:3.13.15-slim-bookworm@sha256:...` | `python:3.13-slim-bookworm` |
 | Dockerfile pip 包 | `openpyxl==3.1.5` 或 `--find-links` 离线 wheel | `pip install openpyxl`（无版本） |
+| Dockerfile 原生 deb | 同时放 `_amd64.deb`/`_arm64.deb`，按 `dpkg --print-architecture` 选择 | 仅 arm64 deb、`dpkg -i *.deb` |
+| agent timeout | 所有新生成题目统一 `timeout_sec = 3600`，并用 completion trial 确认非 `AgentTimeoutError` | 仅凭 Oracle/NOP 通过就忽略 T1 timeout，或继续加长超过 3600 |
 | solve.sh 引用 | 只引用 solution/ 内文件 + heredoc 写入 | 直接 `python3 /app/convert.py`（引用 agent 产物） |
+
+<!-- TAL_PLATFORM_FAILURE_RECORDS:START -->
+### 2026-10-10T03:04:02+00:00 - item 220198 - stage T1 - occurrence 1
+
+- failure_signature: `5f35b96540ab9dc0f145124de6afde3ad9b5451f3a669dec395f8965dd806686`
+- failure_reason: T1 未完成或得分未达标：DeepSeek V4 Pro 在 1800s 后 AgentTimeoutError；GLM 5.3 Flash 得分 1.000，高于 ≤0.700 通过条件
+- root_cause: 题面需要从接近空白的入口恢复完整的校验、时区、修订、调度、检查点和原子发布逻辑，现场 180 条记录扩大了探索与调试成本，导致 DeepSeek 在 1800s 内未完成；同时隐藏验证对多目标发布失败、检查点真实消费、规范序列化和严格输入 schema 的覆盖不足，使 GLM 能用较浅实现拿到 1.000。
+- generalized_rule: Hard L3-L4 状态恢复题应压缩 agent 可见现场规模，并用多目标失败恢复、检查点真实消费、规范序列化、精确键集合与严格类型边界来验证恢复不变量，而不是只验证最终覆盖结果。
+- applies_to: ["design", "contract", "tests", "T1"]
+- anti_overfit_check: 该规则针对现场规模、发布失败位置、检查点消费、序列化/schema 和类型边界，适用于任意崩溃恢复或状态重建题，不依赖机组排班的具体字段。
+- reproduced: True
+- reproduction_commands:
+  - `PAIRING_SCRIPT=.../solution/reference.py python3 -m pytest -q tests/test_outputs.py -> 44 passed`
+  - `PAIRING_SCRIPT=.../environment/rebuild_pairings.py python3 -m pytest -q tests/test_outputs.py -k '...' -> 14 failed, 2 passed`
+- raw_evidence: `{"oracle": {"nop": 0.0, "oracle": 1.0, "status": "passed"}, "platform_attempt_count": 4, "platform_rework_remaining": 5, "r1": {"score": 89.34, "status": "passed"}, "repair": {"events": "180->60", "files": "6->3", "stations": "5->3", "tests": "28->44"}, "t1": {"runs": [{"error": "AgentTimeoutError after 1800s", "model": "DeepSeek V4 Pro"}, {"model": "GLM 5.3 Flash", "score": 1.0}], "status": "failed"}}`
+
+### 2026-10-10T06:36:36+00:00 - item 220198 - stage R1 - occurrence 1
+
+- failure_signature: `dc013c0262e64b72d9ac0c8127d72a06910c6c42de08376c0df50879b4cd4844`
+- failure_reason: R1 得分 64/100，低于 80：检查点合法性定义不完整；输入边界与缺失目标回滚覆盖不足；候选程序可写共享 reward 且 pytest 失败分支未显式归零。
+- root_cause: verifier 与候选程序同以 root 运行且共享 /logs/verifier，tests/test.sh 在 pytest 失败时未把 reward 写回 0；题面未精确区分检查点结构合法性与业务语义回查；输入边界和失败回滚测试覆盖不完整。
+- generalized_rule: 任何提交型 verifier 都必须让候选程序以隔离的非特权身份运行，并在 pytest 失败路径再次显式写回 0；检查点的合法性、输入值域边界以及在失败前缺失目标的状态都必须被题面明确并用行为测试覆盖。
+- applies_to: ["contract", "tests", "evidence", "R1", "verifier"]
+- anti_overfit_check: 该规则验证执行权限隔离、reward 失败归零、检查点结构与摘要匹配、输入值域边界和缺失目标回滚，不依赖机组排班字段或具体业务对象。
+- reproduced: True
+- reproduction_commands:
+  - `PAIRING_SCRIPT=solution/reference.py pytest -q tests/test_outputs.py  # 61 passed`
+  - `PAIRING_SCRIPT=environment/rebuild_pairings.py pytest -q tests/test_outputs.py  # 44 failed`
+  - `docker run ... malicious candidate writing /logs/verifier/reward.txt; test.sh output REWARD_CONTENT=0.000`
+- raw_evidence: `{"item_scores": {"anti_cheat": "8.33/33.33", "behavior": "23/33.33", "format": "32.67/33.34"}, "main_findings": ["checkpoint validity conditions underspecified", "input identifier/date/range boundaries not fully tested", "missing target rollback not covered", "candidate root could overwrite reward and failed pytest path left 1.000"], "r1_score": 64, "r1_threshold": 80}`
+
+### 2026-10-10T06:53:37+00:00 - item 220198 - stage T1 - occurrence 1
+
+- failure_signature: `a921c0f5310e2e0e583b7c12da246c4f36a380f304db8ebf2a7666af863e0132`
+- failure_reason: T1 两个模型均以 runtime_error 结束，未返回评分；错误为 AgentReportedError: runtime operation failed。
+- root_cause: 平台 T1 agent runtime 基础设施错误，R1 91.67 通过、Oracle/NOP 通过，且失败发生在 39.6 秒内、两个模型实例同时报同类错误；没有证据表明题目内容或环境脚本导致。
+- generalized_rule: T1 若两个模型在极短时间内同时返回同一 runtime/平台错误且 R1、Oracle、NOP 已通过，应将本轮视为平台瞬时故障；保留 commit 与题目内容，直接重试同一版本，不得为了未知错误盲改题目。
+- applies_to: ["T1", "polling", "verifier"]
+- anti_overfit_check: 该规则只针对同轮多实例的瞬时平台 runtime_error 做重试，不改变题目难度或业务契约。
+- reproduced: True
+- raw_evidence: `{"attempt_count": 7, "models": [{"exception_type": "AgentReportedError", "message": "runtime operation failed", "name": "General Coding T1 DeepSeek V4.1 Flash"}, {"exception_type": "AgentReportedError", "message": "runtime operation failed", "name": "General Coding T1 GLM 5.3 Flash"}], "nop": 0.0, "oracle": 1.0, "r1": "91.67 passed", "t1_completed_at": "2026/10/10 14:51:46", "t1_duration_seconds": 39.6, "t1_started_at": "2026/10/10 14:51:07", "t1_transaction_id": "edd24d65-b477-4841-8755-74561e0fb53e"}`
+
+### 2026-10-10T07:06:36+00:00 - item 220198 - stage T1 - occurrence 1
+
+- failure_signature: `fcd8d1bd842952ca39396043abfdd90bf170703ae9dc07cb6a677b3b7eb1f32e`
+- failure_reason: attempt 7/8 T1 均在约 38 秒内以 AgentReportedError: runtime operation failed 结束，未产生模型分数；根因定位到 tests/test.sh 在修复 R1 时被改成 0444，丢失执行位。
+- root_cause: 为了让 reward 更安全而把 tests/test.sh 连同 reward 一起 chmod 0444 是错误做法：reward 在运行时只读，但 verifier 脚本本身必须保持可执行。commit ce7663d -> 2029526 的 git diff 显示 tests/test.sh mode 100755 -> 100644，upload-attempt-4 归档中也是 -r--r--r--。平台需要直接执行 verifier 时因此快速失败。
+- generalized_rule: 始终把 tests/test.sh 作为可执行交付物保留 0755；0444 只用于运行时 reward 文件。若 T1 在数十秒内同时 runtime_error，优先检查 test.sh 的 git mode、归档 mode 和直接执行权限，不要把它当成可忽略的瞬时平台故障。
+- applies_to: ["T1", "tests", "packaging", "verifier"]
+- anti_overfit_check: 该规则验证的是 verifier 入口文件在 git 与 tar 中的执行位，与题目业务、模型和难度无关。
+- reproduced: True
+- reproduction_commands:
+  - `stat -f '%Sp %N' tests/test.sh  # 修复前 -r--r--r--`
+  - `tar -tvzf upload-220198-attempt-4.tar.gz | grep tests/test.sh  # 修复前 -r--r--r--`
+  - `docker run ... /tests/test.sh  # permission denied when directly executed`
+- raw_evidence: `{"attempt_7": {"duration_seconds": 39.6, "exception_type": "AgentReportedError", "transaction_id": "edd24d65-b477-4841-8755-74561e0fb53e"}, "attempt_8": {"duration_seconds": 37.6, "exception_type": "AgentReportedError", "transaction_id": "b4eb9063-8cc4-44f0-b752-740956507969"}, "mode_after": "0755", "mode_before": "0444"}`
+
+### 2026-10-10T07:30:10+00:00 - item 220198 - stage T1 - occurrence 1
+
+- failure_signature: `b3265a48d368b03ff44cac9e2b10179ef640322a9a57f5764fe61ffba4cce53c`
+- failure_reason: attempt 9 两模型仍以 AgentReportedError: runtime operation failed 快速失败，耗时约 60 秒；R1 92.01 通过、Oracle/NOP 通过。
+- root_cause: 在修复 R1 时修改了 Dockerfile 的默认 verifier 用户和 /logs/verifier 0700 权限，破坏了上一个已知可运行镜像基线；恢复 Dockerfile 后本地 Oracle/NOP 仍通过，且 test.sh 运行时用数值 UID setpriv + reward 失败归零仍能阻止候选污染评分。该环境回退尚未经过第 10 次平台 T1 验证。
+- generalized_rule: 若 T1 在修改 Dockerfile 默认用户或日志目录权限后持续快速 runtime_error，优先回退到上一个已知可运行镜像基线，把候选隔离放在 test.sh 运行时实现；不要改动环境镜像的 /logs/verifier 权限来承担安全隔离。
+- applies_to: ["T1", "environment", "Dockerfile", "verifier", "tests"]
+- anti_overfit_check: 该规则针对镜像基线与运行时隔离的边界，不依赖具体题目字段或模型评分。
+- reproduced: False
+- reproduction_commands:
+  - `docker build -t crew-duty-current:test2 environment`
+  - `docker run --rm --user 10001:10001 crew-duty-current:test2 bash -lc 'id; ls -ld /logs/verifier; touch /logs/verifier/test'`
+  - `docker run ... malicious candidate + tests/test.sh  # REWARD_CONTENT=0.000`
+- raw_evidence: `{"commit_before_fix": "e139151c75a8d4a8e35ed6eb36fde4e866cb0d6b", "commit_environment_revert": "bd5ff3124b106860d0b5ddbeb5897081a7aadc1f", "nop": 0.0, "oracle": 1.0, "r1": "92.01 passed", "t1_duration_seconds": 60.1, "t1_exception_type": "AgentReportedError"}`
+
+### 2026-10-10T07:58:28+00:00 - item 220198 - stage T1 - occurrence 1
+
+- failure_signature: `a357a84f4f60365b5230ac84b9cdb1a294f5ca44afbafa2bb44c5f70327988e8`
+- failure_reason: 最终 attempt 10 仍然 R1=87.67 通过、Oracle=1.0、NOP=0.0，但 T1 两个模型均在 53.7 秒内以 AgentReportedError: runtime operation failed 结束，未产生模型分数。
+- root_cause: 已恢复到此前可运行的 Dockerfile 基线、tests/test.sh=0755、候选隔离在 test.sh 运行时实现，并完成全部本地自测；T1 仍在极短时间内双模型同错，说明剩余问题在平台 T1 agent/runtime 侧，而不是题目内容本身。另一个未消除变量是用户要求的 [agent].timeout_sec=3600，但错误发生在几十秒内，未出现 timeout 信息。
+- generalized_rule: 当环境已回到已知可运行基线、Oracle/NOP/参考解/权限隔离全通过，而 T1 仍连续多次在几十秒内双模型 runtime_error、无任何分数时，应停止花费评测次数并把问题上报为平台 T1 runtime 故障；不要继续用题目内容修复解释该现象。
+- applies_to: ["T1", "polling", "platform-runtime"]
+- anti_overfit_check: 该规则基于同一 commit 的 R1/Oracle/NOP 通过、双模型同错、无评分的运行时证据，不依赖具体业务字段。
+- reproduced: False
+- raw_evidence: `{"agent_exception_type": "AgentReportedError", "agent_timeout_sec": 3600, "attempt_count": 10, "budget": "10/10 exhausted", "commit": "5bd5af7c5c9e9a5c317035801199e4623b14d8fe", "nop": 0.0, "oracle": 1.0, "r1_score": 87.67, "t1_duration_seconds": 53.7, "t1_failed_models": 2, "t1_transaction_id": "fc3c6c51-4091-4b73-8af4-9d16ba88e587"}`
+<!-- TAL_PLATFORM_FAILURE_RECORDS:END -->

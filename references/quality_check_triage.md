@@ -7,10 +7,11 @@
 把报告整理成“维度 / outcome / 可复现证据 / 本地或平台动作”四列，只处理 `outcome=fail`：
 
 - `behavior_in_tests`：本地 tests、fixture、断言和行为矩阵；重点检查目标分支是否可达。
-- `package_format_compliance`、`pinned_dependencies`、`task_config_compliance`、`file_reference_mentioned`、`typos`：先做静态路径、结构化 TOML 和无缓存 Docker 构建。
+- `package_format_compliance`、`pinned_dependencies`、`task_config_compliance`、`file_reference_mentioned`、`typos`：先做静态路径、结构化 TOML 和无缓存 Docker 构建。若报 `unsupported_schema_version`，直接检查顶层 `schema_version >= 1.3` 且不是遗留 `version` 别名；若平台 Oracle 构建失败，必须额外做 `linux/amd64` 构建，检查 deb/原生二进制是否按 `dpkg --print-architecture` 选择，不能只以 Apple Silicon 本地 arm64 Oracle 为准。
 - `structured_data_schema`、`behavior_in_task_description`：逐字段对照 instruction 和输出解析；不要用“文件可打开”代替 schema 证据。
 - `anti_cheating_measures`、`hardcoded_solution`、`tests_or_solution_in_image`、`test_deps_in_image`、`non_terminating_processes`：检查镜像边界、入口依赖和进程生命周期，不要因行为测试失败而修改这些已通过项。
 - `configured_users_available`、`internet_access_required`、`informative_test_structure`：仅在报告明确失败时处理，保留已有配置和测试组织。
+- T1/平台测评报告 `Agent execution timed out after N seconds`：这是完成性 fail，不是 Oracle fail。先核对 `task.toml [agent].timeout_sec` 是否为 3600，再用同一 agent/模型跑完成性 trial；必须确认 `exception_info.exception_type != AgentTimeoutError`，不能只看 verifier reward。3600 秒仍超时时，应缩小任务或改善契约。
 
 报告中全部为 `pass` 的维度视为回归基线。除非本次修复直接影响它们，否则不改其实现；任何文件改动仍会使旧 evidence 失效，必须从受影响阶段重跑。
 

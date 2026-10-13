@@ -348,11 +348,53 @@ def run_dataset_profile(task: Path, stage: str, args, issues: list[str]):
         return
     output = args.dataset_profile or root.parent / (root.name + "-dataset-profile.json")
     command = [sys.executable, "-B", str(SCRIPT_DIR / "dataset_profile.py"), str(root), "--strict", "--output", str(output)]
+    peers = [str(path.expanduser().resolve()) for path in (args.peer_dataset_root or [])]
+    if peers:
+        command += ["--peer", *peers]
     result = subprocess.run(command, text=True, capture_output=True)
     if result.stdout:
         print(result.stdout.rstrip())
     if result.returncode != 0:
         issue(issues, f"dataset_profile.py 未通过（stage={stage}, exit={result.returncode}）")
+
+
+def run_authenticity_gate(task: Path, stage: str, args, issues: list[str]):
+    """evidence/final 阶段的真实性、AI 文风与同质化门禁。
+
+    单题扫描负责流水线骨架短语、单模板生成器、内部术语；同时传入 --peer-task-dir
+    才能做跨题近重复句与骨架共用检查。
+    """
+    if stage not in {"evidence", "final"}:
+        return
+    checker = SCRIPT_DIR / "check_authenticity.py"
+    if not checker.is_file():
+        issue(issues, "缺少 scripts/check_authenticity.py，真实性门禁无法执行")
+        return
+    targets = [str(task)]
+    for peer in (args.peer_task_dir or []):
+        peer_path = Path(peer).expanduser().resolve()
+        if not peer_path.is_dir():
+            issue(issues, f"--peer-task-dir 不存在: {peer_path}")
+            continue
+        targets.append(str(peer_path))
+    json_out = task.parent / f"{task.name}-authenticity.json"
+    command = [sys.executable, "-B", str(checker), *targets, "--json-out", str(json_out), "--strict-style"]
+    result = subprocess.run(command, text=True, capture_output=True)
+    for line in result.stdout.splitlines():
+        if line.startswith(("ERROR:", "WARN:")):
+            print("  " + line)
+    if result.returncode != 0:
+        issue(issues, f"真实性/AI 文风门禁未通过（exit={result.returncode}）；证据见 {json_out}")
+
+
+def require_style_review(task: Path, stage: str, issues: list[str]):
+    """交付前必须有一份人工去 AI 味复核记录，不能只靠自动扫描放行。"""
+    if stage != "final":
+        return
+    candidates = [task.parent / f"{task.name}-ai-style-review.md", task / "ai_style_review.md"]
+    if not any(path.is_file() for path in candidates):
+        issue(issues, "final 阶段缺少 ai_style_review.md（人工去 AI 味复核记录），"
+                      f"应在 {candidates[0]} 给出逐段改写依据")
 
 
 def load_json(path: Path, label: str, issues: list[str]):
@@ -673,6 +715,10 @@ def main() -> int:
     parser.add_argument("--mutation-evidence", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--dataset-root", type=Path, help="生成器实际产出的隔离数据目录")
+    parser.add_argument("--peer-dataset-root", type=Path, nargs="*", default=[],
+                        help="同批其它题目的数据目录，用于横向比较 DATA_SOURCE.txt 是否同款模板")
+    parser.add_argument("--peer-task-dir", type=Path, nargs="*", default=[],
+                        help="同批其它题目目录，用于跨题近重复句与流水线骨架共用检查")
     parser.add_argument("--dataset-profile", type=Path, help="数据画像 JSON 输出路径")
     parser.add_argument("--project-id", help="用户认领后明确提供的正式项目编号；不会从目录名推断")
     parser.add_argument(
@@ -715,6 +761,8 @@ def main() -> int:
         recheck_mutations(task, args, issues)
     run_contract_audit(task, args.stage, args, issues)
     run_dataset_profile(task, args.stage, args, issues)
+    run_authenticity_gate(task, args.stage, args, issues)
+    require_style_review(task, args.stage, issues)
     run_checker(task, args.stage, args, issues)
     if args.stage == "final" and not issues:
         write_manifest(task, args, issues, project_id)

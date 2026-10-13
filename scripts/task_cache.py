@@ -367,6 +367,18 @@ def command_register(args) -> int:
     return 0
 
 
+def command_similar(args) -> int:
+    """把一个已有题目目录与缓存中的历史题做相似度比较（不写入缓存）。"""
+    task_dir = args.task_dir.expanduser().resolve()
+    profile, _ = read_task_profile(task_dir)
+    cache = read_cache(args.cache)
+    print(f"SIMILAR: {task_dir.name}")
+    return print_matches(
+        ranked_matches(profile, cache["entries"], str(task_dir)),
+        args.top, args.review_threshold, args.block_threshold,
+    )
+
+
 def command_list(args) -> int:
     cache = read_cache(args.cache)
     for entry in sorted(cache["entries"], key=lambda item: item.get("registered_at", ""), reverse=True):
@@ -404,6 +416,10 @@ def build_parser() -> argparse.ArgumentParser:
     register.add_argument("--override-reason", help="仅记录用户明确接受相似题的具体原因")
     add_threshold_args(register)
     register.set_defaults(func=command_register)
+    similar = subparsers.add_parser("similar", help="把某个题目目录与缓存中的历史题做相似度比较")
+    similar.add_argument("--task-dir", type=Path, required=True)
+    add_threshold_args(similar)
+    similar.set_defaults(func=command_similar)
     listing = subparsers.add_parser("list", help="列出缓存条目")
     listing.set_defaults(func=command_list)
     return parser

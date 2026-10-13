@@ -1,0 +1,5 @@
+Deterministic fixture.
+seed = 11111
+generator = deterministic-fixture-generator
+distribution = 5 synthetic manifests
+real_data = false

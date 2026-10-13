@@ -1,0 +1,4 @@
+seed = 55219
+generator = environment/generate_data.py
+distribution: 60 deterministic records across 12 sites; values are synthetic.
+duplicate policy: identical revisions may repeat.

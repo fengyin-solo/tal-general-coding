@@ -3,7 +3,7 @@
 ## 完整模板
 
 ```toml
-schema_version = "1.1"
+schema_version = "1.3"
 
 [task]
 name = "local/task-name"
@@ -12,7 +12,7 @@ authors = [{ name = "yuenlai" }]
 keywords = ["excel-etl", "openpyxl", "data-reconciliation"]
 
 [agent]
-timeout_sec = 300
+timeout_sec = 3600
 
 [environment]
 build_timeout_sec = 600
@@ -41,23 +41,24 @@ expert_time_estimate = "1h"
 ### 顶层 `schema_version`
 
 - **必须放在顶层**，不在 `[task]` 里
-- 当前默认 `"1.1"`，新题直接写 `schema_version = "1.1"`
-- `version` 是 `handle_version_rename` 兼容的**遗留别名**：写了也能跑，但会把 `schema_version` 覆盖成你写的值（`version = "1.0"` 等于把 schema 降到 1.0）
-- 校验器接受两种写法，新题一律用 `schema_version`
+- **平台最低要求为 `"1.3"`**，新题直接写 `schema_version = "1.3"`；`1.0 / 1.1 / 1.2` 会被平台报 `unsupported_schema_version`
+- 上游 Harbor 自 2026-05-30 起把新题默认版本提升到 `1.3`，当前上游已到 `1.4`；本机旧 Harbor 的默认值可能仍是 `1.1`，不能据此回写旧版本
+- `version` 是 `handle_version_rename` 兼容的**遗留别名**：旧题可能仍能加载，但新题一律禁止使用；平台质检要求顶层 `schema_version`
+- 提交前检查会对版本做数值比较，低于 `1.3`、格式非法或仅写 `version` 都会直接失败
 
 ```toml
 # 对（推荐）
-schema_version = "1.1"
+schema_version = "1.3"
 
 [task]
 name = "local/xxx"
 
-# 可跑但不推荐（遗留别名）
-version = "1.0"
+# 错（新题禁止使用遗留别名）
+version = "1.3"
 
-# 错（不在顶层，Harbor 用默认值 "1.1"，你写的值被忽略）
+# 错（不在顶层；顶层缺失 schema_version，平台无法读取）
 [task]
-version = "1.0"
+version = "1.3"
 name = "local/xxx"
 ```
 
@@ -108,7 +109,8 @@ authors = ["yuenlai"]
 #### `timeout_sec`
 
 - 单轮 agent 操作超时（秒）
-- 推荐：300（5 分钟）
+- 默认：所有新生成题目统一使用 `3600`，不要按难度下调到 300/600/900/1800
+- T1 把 `AgentTimeoutError` 记为“作答未正常完成”；如果 3600 秒仍超时，应缩小任务或改善契约，而不是继续加长 timeout
 
 ### `[environment]` 段
 
@@ -186,7 +188,7 @@ verifier 通过两个位置之一交付分数，**二选一，不要同时写**�
 
 ---
 
-## Harbor 模型源码（参考）
+## Harbor 模型源码（本机旧版参考，不作为平台版本下限）
 
 ```python
 # harbor/models/task/config.py
@@ -202,6 +204,7 @@ class PackageInfo(BaseModel):
     keywords: list[str] = []
 
 class TaskConfig(BaseModel):
+    # 本机 Harbor 0.5.0 的旧默认值；平台下限由 check_submission.py 独立校验。
     schema_version: str = "1.1"
     task: PackageInfo | None = None
     metadata: dict[str, Any] = {}
@@ -224,6 +227,7 @@ from harbor.models.task.config import TaskConfig
 import pathlib
 toml_text = pathlib.Path('/path/to/task.toml').read_text()
 cfg = TaskConfig.model_validate_toml(toml_text)
+assert tuple(map(int, cfg.schema_version.split('.')[:2])) >= (1, 3), cfg.schema_version
 print('OK')
 print('authors:', cfg.task.authors)
 print('name:', cfg.task.name)
@@ -231,11 +235,19 @@ print('schema_version:', cfg.schema_version)
 "
 ```
 
-如果报错，按错误提示修正。
+如果报错，按错误提示修正。`TaskConfig` 在本机旧版 Harbor 中不会拒绝 `1.1/1.2`，所以还必须运行 `check_submission.py` 做平台版本下限检查。
 
 ---
 
 ## 常见错误
+
+### 错误 0：`schema_version` 低于 1.3
+
+```
+unsupported_schema_version
+```
+
+**修复**：把顶层 `schema_version = "1.1"`（或 `1.0/1.2`）改为 `schema_version = "1.3"`；若写的是 `version = "1.x"`，改回顶层 `schema_version`。不要因为本机 Harbor 能加载旧版本就跳过修复。
 
 ### 错误 1：`authors` 是字符串列表
 

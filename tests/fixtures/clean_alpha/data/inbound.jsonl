@@ -1,0 +1,44 @@
+{"difference": 0, "event_at": "2026-03-02 23:54:20", "kind": "stocktake", "operator": "OP-72CA-ADE0", "record_id": "RCV-1293-A88A", "site": "WH-C0D0-1EAF"}
+{"carrier": "DBL", "event_at": "2026-03-03 08:03:50", "kind": "transfer", "operator": "OP-C7BD-DBF8", "quantity": 8, "record_id": "RCV-3225-4B73", "site": "WH-TSN-02"}
+{"carrier": "JD", "event_at": "2026-03-02 12:18:39", "kind": "recv", "operator": "OP-2F5A-5AB8", "quantity": 5, "record_id": "RCV-7A33-AD8D", "site": "沪-01"}
+{"carrier": "YTO", "event_at": "2026-03-03 10:58:29", "kind": "recv", "operator": "OP-8286-3831", "quantity": 8, "record_id": "RCV-1E27-A3B8", "site": "WH-SHA-01"}
+{"carrier": "YTO", "event_at": "2026-03-02 17:28:22", "kind": "recv", "operator": "OP-DAC2-2277", "quantity": 3, "record_id": "RCV-013D-AF17", "site": "WH-CAN-03"}
+{"carrier": "SF", "event_at": "2026-03-03 05:26:33", "kind": "transfer", "operator": "OP-FFA5-A8A9", "quantity": 3, "record_id": "RCV-F384-5F93", "site": "WH-TSN-02"}
+{"difference": 0, "event_at": "2026-03-03 08:31:50", "kind": "stocktake", "operator": "OP-E85F-DDC9", "record_id": "RCV-E967-42B7", "site": "WH-TSN-02"}
+{"carrier": "JD", "event_at": "2026-03-03 13:03:27", "kind": "transfer", "operator": "OP-2F5A-5AB8", "quantity": 12, "record_id": "RCV-2BCC-D4F1", "site": "WH-SHA-01"}
+{"difference": 2, "event_at": "2026-03-02 18:58:05", "kind": "stocktake", "operator": "OP-8286-3831", "record_id": "RCV-E5FE-F162", "site": "WH-E948-85C4"}
+{"carrier": "YTO", "event_at": "2026-03-03 01:58:20", "kind": "return", "operator": "OP-71A0-EF71", "quantity": 1, "record_id": "RCV-15D2-B980", "site": "WH-7FE8-878D"}
+{"carrier": "SF", "event_at": "2026-03-02 11:43:56", "kind": "recv", "operator": "OP-FFA5-A8A9", "quantity": 8, "record_id": "RCV-0143-AB24", "site": "WH-CAN-03"}
+{"carrier": "JD", "event_at": "2026-03-03 05:39:33", "kind": "recv", "operator": "OP-3B4D-88BF", "quantity": 8, "record_id": "RCV-A1E5-E961", "site": "WH-TSN-02"}
+{"difference": -1, "event_at": "2026-03-02 18:37:05", "kind": "stocktake", "operator": "OP-51A5-CFD9", "record_id": "RCV-7B3B-E6A1", "site": "WH-E948-85C4"}
+{"carrier": "YTO", "event_at": "2026-03-02 07:41:17", "kind": "recv", "operator": "OP-8286-3831", "quantity": 8, "record_id": "RCV-4807-CC5A", "site": "WH-FA20-7F0C"}
+{"event_at": "2026-03-03 02:06:18", "kind": "recv", "operator": "OP-8286-3831", "quantity": 5, "record_id": "RCV-574E-0597", "site": "WH-7FE8-878D"}
+{"difference": -3, "event_at": "2026-03-03 14:20:25", "kind": "stocktake", "operator": "OP-8286-3831", "record_id": "RCV-696B-8D5F", "site": "WH-SHA-01"}
+{"carrier": "YTO", "event_at": "2026-03-02 21:30:03", "kind": "recv", "operator": "OP-3B4D-88BF", "quantity": 5, "record_id": "RCV-953F-6B01", "site": "WH-F505-DCCD"}
+{"carrier": "YTO", "event_at": "2026-03-03 15:23:40", "kind": "transfer", "operator": "OP-E85F-DDC9", "quantity": 1, "record_id": "RCV-8D3C-4611", "site": "WH-SHA-01"}
+{"carrier": "SF", "event_at": "2026-03-02 18:44:22", "kind": "return", "operator": "OP-72CA-ADE0", "quantity": 3, "record_id": "RCV-1EA9-E20B", "site": "WH-E948-85C4"}
+{"carrier": "JD", "event_at": "2026-03-03 08:24:50", "kind": "recv", "operator": "OP-71A0-EF71", "quantity": 8, "record_id": "RCV-2721-8FF7", "site": "WH-TSN-02"}
+{"carrier": "DBL", "event_at": "2026-03-03 13:24:27", "kind": "recv", "operator": "OP-C7BD-DBF8", "quantity": 1, "record_id": "RCV-4DD3-05B7", "site": "WH-SHA-01"}
+{"difference": 2, "event_at": "2026-03-03 09:27:48", "kind": "stocktake", "operator": "OP-DAC2-2277", "record_id": "RCV-FE10-79E1", "site": "WH-SHA-01"}
+{"carrier": "YTO", "event_at": "2026-03-02 14:56:22", "kind": "return", "operator": "OP-72CA-ADE0", "quantity": 3, "record_id": "RCV-1FEB-0ADF", "site": "WH-CAN-03"}
+{"carrier": "YTO", "event_at": "2026-03-03 02:19:18", "kind": "transfer", "operator": "OP-2F5A-5AB8", "quantity": 34, "record_id": "RCV-8DD5-DC1F", "site": "WH-60E2-E006"}
+{"carrier": "SF", "event_at": "2026-03-02 17:20:39", "kind": "return", "operator": "OP-8286-3831", "quantity": 2, "record_id": "RCV-70D8-A3D7", "site": "WH-CAN-03"}
+{"carrier": "YTO", "event_at": "2026-03-03 11:20:27", "kind": "recv", "operator": "OP-8286-3831", "quantity": 34, "record_id": "RCV-46B2-F1EA", "site": "WH-SHA-01"}
+{"carrier": "JD", "event_at": "2026-03-03 14:42:23", "kind": "transfer", "operator": "OP-71A0-EF71", "quantity": 55, "record_id": "RCV-7895-C827", "site": "WH-SHA-01"}
+{"carrier": "SF", "event_at": "2026-03-03 05:05:16", "kind": "recv", "operator": "OP-72CA-ADE0", "quantity": 55, "record_id": "RCV-2CE9-C46B", "site": "WH-TSN-02"}
+{"carrier": "SF", "event_at": "2026-03-02 11:01:15", "kind": "recv", "operator": "OP-DAC2-2277", "quantity": 2, "record_id": "RCV-61FA-2A87", "site": "WH-CAN-03"}
+{"carrier": "YTO", "event_at": "2026-03-03 10:23:31", "kind": "transfer", "operator": "OP-2F5A-5AB8", "quantity": 34, "record_id": "RCV-425C-C4BF", "site": "WH-SHA-01"}
+{"carrier": "YTO", "event_at": "2026-03-02 14:56:22", "kind": "return", "operator": "OP-72CA-ADE0", "quantity": 3, "record_id": "RCV-1FEB-0ADF", "site": "WH-CAN-03"}
+{"carrier": "JD", "event_at": "2026-03-03 15:10:40", "kind": "recv", "operator": "OP-C7BD-DBF8", "quantity": 55, "record_id": "RCV-B4C4-A775", "site": "WH-SHA-01"}
+{"carrier": "DBL", "event_at": "2026-03-02 21:23:03", "kind": "return", "operator": "OP-FFA5-A8A9", "quantity": 3, "record_id": "RCV-B956-A87D", "site": "WH-3B4F-681C"}
+{"carrier": "SF", "event_at": "2026-03-03 04:43:18", "kind": "recv", "operator": "OP-8286-3831", "quantity": 5, "record_id": "RCV-1E3E-D4AF", "site": "WH-60E2-E006"}
+{"carrier": "YTO", "event_at": "2026-03-03 15:03:40", "kind": "transfer", "operator": "OP-C7BD-DBF8", "quantity": 34, "record_id": "RCV-FDAB-57E5", "site": "WH-SHA-01"}
+{"carrier": "JD", "event_at": "2026-03-03 12:29:27", "kind": "recv", "operator": "OP-C7BD-DBF8", "quantity": 12, "record_id": "RCV-2E77-2CC5", "site": "WH-SHA-01"}
+{"carrier": "JD", "event_at": "2026-03-02 11:08:58", "kind": "return", "operator": "OP-8286-3831", "quantity": 12, "record_id": "RCV-1545-4080", "site": "WH-CAN-03"}
+{"carrier": "YTO", "event_at": "2026-03-02 14:42:39", "kind": "return", "operator": "OP-51A5-CFD9", "quantity": 55, "record_id": "RCV-ABA8-8A37", "site": "WH-CAN-03"}
+{"carrier": "SF", "event_at": "2026-03-02 03:03:05", "kind": "recv", "operator": "OP-3B4D-88BF", "quantity": 5, "record_id": "RCV-6162-AAA3", "site": "WH-CAN-03"}
+{"carrier": "JD", "event_at": "2026-03-03 11:55:10", "kind": "recv", "operator": "OP-FFA5-A8A9", "quantity": 55, "record_id": "RCV-DA05-C4E7", "site": "WH-SHA-01"}
+{"carrier": "SF", "event_at": "2026-03-03 01:24:03", "kind": "recv", "operator": "OP-E85F-DDC9", "quantity": 12, "record_id": "RCV-8718-2535", "site": "WH-7FE8-878D"}
+{"carrier": "DBL", "event_at": "2026-03-03 16:18:57", "kind": "transfer", "operator": "OP-51A5-CFD9", "quantity": 55, "record_id": "RCV-8905-7931", "site": "WH-SHA-01"}
+{"carrier": "SF", "event_at": "2026-03-03 16:32:14", "kind": "recv", "operator": "OP-8286-3831", "quantity": 5, "record_id": "RCV-4093-4F7A", "site": "WH-C715-E36F"}
+{"difference": 0, "event_at": "2026-03-02 08:36:17", "kind": "stocktake", "operator": "OP-71A0-EF71", "record_id": "RCV-C28C-EF48", "site": "WH-FCCB-9486"}
