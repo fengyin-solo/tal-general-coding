@@ -7,7 +7,7 @@ description: Talents AI 平台 General coding / Env Zero 出题助手。基于 T
 
 给 Talents AI 平台出 **General coding（Env Zero）** 题，基于 **Terminal-Bench 2.0 / Harbor 标准**。目标是设计能难倒当前大模型的真实任务——故障现场、复杂部署、多源脏数据处理——评估 LLM Agent 在受限 Linux 终端下的操作能力。
 
-- **结算**：L1=600 / L2=700 / **L3-L4=800 元**（难度与金额绑定）
+- **结算**：L1=400 / L2=500 / **L3=600 元**（难度与金额绑定；以平台《General Coding（第二期）说明》为准，本地旧笔记的 600/700/800 已作废）
 - **时效**：领题后 **96 小时内必须提交**
 - **完成判据**：终端输出 `QUALITY_GATE_PASSED: stage=final`。其它任何形式的「应该没问题」都不算完成
 
