@@ -76,7 +76,7 @@
 
 ## 5. 交付前的 `ai_style_review.md`
 
-`task_quality_gate.py --stage final` 要求题目目录同级（或题目目录内）存在 `ai_style_review.md`，
+`task_quality_gate.py --stage final` 要求存在 `work/<task>/notes/ai-style-review.md`（旧位置 `题目目录同级/<task>-ai-style-review.md` 与题目目录内 `ai_style_review.md` 仍兼容，新题不要再用），
 用来证明不是只靠脚本放行。内容至少包含：
 
 ```markdown

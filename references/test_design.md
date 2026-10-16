@@ -374,9 +374,9 @@ NOP=0 只说明初始环境整体失败，不能替代逐项反证。反证证�
 
 ```bash
 python3 scripts/check_behavior_coverage.py <task_dir> \
-  --matrix /tmp/task-coverage-matrix.json \
+  --matrix "$WORK/evidence/coverage-matrix.json" \
   --oracle-stdout /path/to/oracle/verifier/test-stdout.txt \
-  --mutation-evidence /tmp/task-mutation-evidence.jsonl
+  --mutation-evidence "$WORK/evidence/mutations.jsonl"
 ```
 
 退出码不是 0 时不得交付。

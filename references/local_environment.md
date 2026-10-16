@@ -36,6 +36,30 @@ cd "$TAL_HARBOR_ROOT"
 
 本机 Harbor 0.5.0 的正确子命令是单数 `harbor trial start`，不是旧写法 `harbor trials start`（`trials` 仍作为隐藏别名存在）。`harbor run` 是 `harbor job start` 的别名。
 
+## 目录布局与过程文件（交付区 / 过程区）
+
+```text
+<project>/
+├── tasks/<task>/        交付物：题目包（Harbor dirhash 只覆盖这一层）
+├── work/<task>/         过程文件：evidence / data / gates / notes，可整目录删除
+├── review/<task>/       审核 skill 产物
+└── inbox/               外部下载件
+```
+
+解析过程区目录不用手写：
+
+```bash
+WORK="$(python3 "$TAL_SKILL_ROOT/scripts/task_workdir.py" "$TASK" --init)"
+# --json 输出全部子目录；--work-dir 显式覆盖；TAL_WORK_ROOT 给批处理统一根目录
+```
+
+两条实测结论（决定迁移策略）：
+
+- **整体移动或改名题目目录，`Task.checksum` 不变**（同一目录搬到 `tasks/` 下仍是 `2dadc684…`）。所以把题目收进 `tasks/` 是安全的。
+- **删题目目录内任意文件（哪怕只是一个 `.DS_Store`），checksum 立刻改变**（`2dadc684…` → `ae87d408…`）。所以清理只能在跑证据之前做，跑完证据不要再动目录内文件。
+
+门禁产物落点：`<task>-authenticity.json`、`<task>-dataset-profile.json`、`<task>-manifest.json`、`<task>-provenance.json` 全部写进 `work/<task>/gates/`；`ai-style-review.md` 放 `work/<task>/notes/`。
+
 ## 交互式调试环境（写 solution/tests 之前先用）
 
 官方脚手架提供的环境调试入口，能直接进容器确认 Dockerfile 是否装齐依赖、路径是否正确：
@@ -68,7 +92,7 @@ docker buildx build --platform linux/arm64 --load \
 
 ```bash
 source "$TAL_SKILL_ROOT/scripts/local_env.sh"
-EVID="/tmp/<slug>-t1-3600"
+EVID="$WORK/evidence/t1-3600"
 "$TAL_UV_BIN" run harbor trial start \
   -p "/absolute/path/to/task" -a terminus-2 -m "<platform-agent-model>" \
   --agent-timeout 3600 \
@@ -76,7 +100,7 @@ EVID="/tmp/<slug>-t1-3600"
 python3 - <<'PY'
 import json
 from pathlib import Path
-result = json.loads(next(Path("/tmp/<slug>-t1-3600").rglob("result.json")).read_text())
+result = json.loads(next(Path("$WORK/evidence/t1-3600").rglob("result.json")).read_text())
 print("exception_type =", (result.get("exception_info") or {}).get("exception_type"))
 print("reward =", (result.get("verifier_result") or {}).get("rewards", {}).get("reward"))
 assert (result.get("exception_info") or {}).get("exception_type") != "AgentTimeoutError"

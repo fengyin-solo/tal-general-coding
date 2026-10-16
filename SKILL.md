@@ -19,6 +19,26 @@ source "$TAL_SKILL_ROOT/scripts/local_env.sh"
 
 `local_env.sh` 会自定位并导出 `TAL_SKILL_ROOT`（本 skill 根目录）、`TAL_HARBOR_ROOT`（Harbor 0.5.0）、`TAL_UV_BIN`、`TAL_AGENTIC_TASK_ROOT`、`TAL_GENERAL_CODING_CACHE`。路径含空格与中文，**始终加双引号**。子命令是单数 `harbor trial start`。命令速查、`start-env` 交互调试与 checksum 计算见 [`references/local_environment.md`](references/local_environment.md)。
 
+## 项目布局（交付区 / 过程区）
+
+```text
+<project>/
+├── tasks/<task>/        交付物：题目包（Harbor dirhash 只覆盖这一层）
+├── work/<task>/         过程文件：与题目一一对应，可整目录删除
+│   ├── evidence/        coverage-matrix.json、mutations.jsonl、oracle/ nop/ agent/ t1-3600/
+│   ├── data/            --dataset-root 生成数据
+│   ├── gates/           <task>-authenticity.json、<task>-dataset-profile.json、<task>-manifest.json
+│   └── notes/           人写记录：ai-style-review.md、确定性证据、阶段日志
+├── review/<task>/       审核 skill 产物
+└── inbox/               外部下载件（zip、参考包）
+```
+
+- 过程文件不进项目根、不进题目目录。题目目录内任何改动都会改变 Harbor dirhash（实测删一个 `.DS_Store` 就变了），证据必须放在目录外。
+- **整体移动 / 改名题目目录不影响 checksum**（实测同一目录搬到 `tasks/` 后 `Task.checksum` 完全一致），所以可以放心把题目收进 `tasks/`。
+- 目录解析不手写：`WORK="$(python3 "$TAL_SKILL_ROOT/scripts/task_workdir.py" "$TASK" --init)"`；解析顺序 `--work-dir` → `$TAL_WORK_ROOT` → `tasks/<task>` 布局 → 平铺布局（旧项目）。
+- 一次性临时文件仍可用 `/tmp`，但需要跨阶段复用的证据必须落在 `work/<task>/`；两者都不得落项目根。
+- 门禁在 evidence 阶段对旧布局残留只警告，final 阶段阻断（历史题迁移可用 `--allow-legacy-placement` 临时降级）。
+
 ## 四阶段流程
 
 ```
@@ -46,7 +66,7 @@ design -> contract -> evidence -> final
 3. 填完矩阵（原文位置 / fixture / 最近合法对照 / 直接断言 / 反例 / 计划测试名或 `case_id`）才允许写 tests
 4. 按矩阵逐行实现 tests，立即回填真实注册名
 5. **第二遍整篇复读**：Prompt→Tests，再逐个测试做 Tests→Prompt；漏测就补，隐藏断言就删
-6. **第三遍去 AI 味复读**：按 [`references/ai_style_playbook.md`](references/ai_style_playbook.md) 逐条查五种机器结构，并把改写依据写进题目目录同级的 `ai_style_review.md`（final 阶段门禁会检查该文件是否存在）
+6. **第三遍去 AI 味复读**：按 [`references/ai_style_playbook.md`](references/ai_style_playbook.md) 逐条查五种机器结构，并把改写依据写进 `work/<task>/notes/ai-style-review.md`（final 阶段门禁会检查该文件是否存在）
 7. 运行 `contract_audit.py --strict`
 
 行为 ID 必须匹配 `[A-Z][A-Z0-9_-]*-[0-9]{2,}`（如 `JSON-01`）。细则见 [`references/test_design.md`](references/test_design.md) 与 [`references/behavior_coverage_catalog.md`](references/behavior_coverage_catalog.md)。
@@ -69,7 +89,7 @@ design -> contract -> evidence -> final
 3. 覆盖闭环成立：原子行为数 = 已映射测试数 = Oracle PASS 数 + 等价变异体声明数
 4. 反证必须提供 `mutation_target` + `mutation_patch`（unified diff）+ `mutation_operator` + 应用后哈希；补丁不可应用或哈希不符即判无效。等价变异体须附理由，占比上限 10%
 5. evidence/final 随机抽 3 条反证**真实重跑**，reward 必须 ≠ 1.0（`--recheck-mutations`）
-6. **L3-L4 必须附一次真实 agent 未满分的证据**（`--agent-result`）——NOP=0 只能证明「不做拿不到分」，不能证明题目难
+6. **难度校准证据（`--agent-result`，不是门禁）**：可选提供；门禁只校验它与当前题目 checksum 是否自洽并打印 reward 供留痕。**2026-10-15 起不再要求 L3-L4 必须附「真实 agent 未满分」**（用户决定：难度由平台自带的 Agent evals 评定，本地不以 agent reward 阻断交付）。NOP=0 仍然只证明「不做拿不到分」。
 7. 每个行为标注 `kind`：`fail_to_pass`（修复前失败）或 `pass_to_pass`（修复前也通过）。门禁用 NOP stdout 校验极性：`fail_to_pass` 在 NOP 中通过即报错，`pass_to_pass` 在 NOP 中失败即报错
 
 **题面与测试**
@@ -97,19 +117,21 @@ design -> contract -> evidence -> final
 **交付与合规**
 26. `submission_notes.md` 首部保留唯一的 `> 题目类型：<完整类型>`，取值必须来自 [`references/task_categories.md`](references/task_categories.md) 的完整类型清单，逐字一致
 27. 项目编号不得自行生成；草稿用 `draft_task_<slug>`，正式编号由用户提供后才写入元数据与 manifest
-28. 题目目录无 `.DS_Store` / `__pycache__` / `.pyc` / `review/` / 编辑器目录；manifest 与证据都在目录外
+28. 题目目录无 `.DS_Store` / `__pycache__` / `.pyc` / `review/` / 编辑器目录；manifest 与证据都在目录外的 `work/<task>/`（见「项目布局」）
 29. 生成数据必须确定性：两个独立无缓存环境产出同一份字节摘要；不得把生成数据描述成真实数据
 30. **题面不得是流水线骨架**：`check_authenticity.py` 报出的骨架短语、近似措辞、单模板生成器问题必须清零；判定词密度 ≥1.6/百字、代码块占比 ≥45%、句长变异系数 ≤0.30 属必须修改项
 31. **同批题目必须横向错开**：标题句式、首句、小标题集合、契约表达方式、收尾句五项逐项比较，任一撞车即重写；批量出题必须一次性把所有目录传给 `check_authenticity.py`
 32. **数据不得一眼假**：等频实体列、连续编号列、恒定时间步列命中两类以上即阻断；`dataset_profile.py --strict` 必须通过，实体频次须给出 min/median/P95/max 自证，来源说明用业务语气而非 `seed=`/`generator=` 配置清单
-33. **交付前必须有 `ai_style_review.md`**（题目目录同级或题目目录内）：逐段改写依据 + 同批横向比较 + 数据分布自证；缺失时 `--stage final` 直接判未完成验证
+33. **交付前必须有 `ai-style-review.md`**（`work/<task>/notes/ai-style-review.md`；旧位置仍兼容）：逐段改写依据 + 同批横向比较 + 数据分布自证；缺失时 `--stage final` 直接判未完成验证
+34. **过程文件必须落在 `work/<task>/`**：`<task>-authenticity.json` / `<task>-provenance.json` / `<task>-dataset-profile.json` / `ai-style-review.md` 一律不得留在项目根或题目目录内；evidence 阶段只警告，final 阶段直接失败（历史题迁移期可用 `--allow-legacy-placement`）。
 
 ## 关键命令
 
 ```bash
 source "$TAL_SKILL_ROOT/scripts/local_env.sh"
 cd "$TAL_HARBOR_ROOT"
-TASK="/abs/path/draft_task_<slug>"
+TASK="/abs/path/tasks/draft_task_<slug>"
+WORK="$(python3 "$TAL_SKILL_ROOT/scripts/task_workdir.py" "$TASK" --init)"
 
 # 0. task.toml 与静态红线预检（schema_version < 1.3 必须立即修复）
 python3 "$TAL_SKILL_ROOT/scripts/check_submission.py" "$TASK" --skip-behavior-coverage
@@ -119,31 +141,32 @@ python3 "$TAL_SKILL_ROOT/scripts/check_submission.py" "$TASK" --skip-behavior-co
 
 # 2. Oracle（必须 reward = 1.0）
 "$TAL_UV_BIN" run harbor trial start -p "$TASK" -a oracle \
-  --trial-name "<slug>-oracle-<date>" --trials-dir "/tmp/<slug>-oracle"
+  --trial-name "<slug>-oracle-<date>" --trials-dir "$WORK/evidence/oracle"
 
 # 3. NOP（必须 reward = 0.0）
 "$TAL_UV_BIN" run harbor trial start -p "$TASK" -a nop \
-  --trial-name "<slug>-nop-<date>" --trials-dir "/tmp/<slug>-nop"
+  --trial-name "<slug>-nop-<date>" --trials-dir "$WORK/evidence/nop"
 
-# 4. 难度校准（difficulty = hard/expert 时必做，要求未满分）
+# 4. 难度校准（可选，不是门禁；提供时只记录 reward 与 checksum 自洽性）
 "$TAL_UV_BIN" run harbor trial start -p "$TASK" -a terminus-2 -m "<model>" \
-  --trial-name "<slug>-agent-<date>" --trials-dir "/tmp/<slug>-agent"
+  --trial-name "<slug>-agent-<date>" --trials-dir "$WORK/evidence/agent"
 
 # 5. 最终门禁
 python3 "$TAL_SKILL_ROOT/scripts/task_quality_gate.py" "$TASK" \
   --stage final \
-  --coverage-matrix /tmp/<slug>-matrix.json \
-  --oracle-stdout  /tmp/<slug>-oracle/<trial>/verifier/test-stdout.txt \
-  --nop-stdout     /tmp/<slug>-nop/<trial>/verifier/test-stdout.txt \
-  --oracle-result  /tmp/<slug>-oracle/<trial>/result.json \
-  --nop-result     /tmp/<slug>-nop/<trial>/result.json \
-  --agent-result   /tmp/<slug>-agent/<trial>/result.json \
-  --mutation-evidence /tmp/<slug>-mutations.jsonl \
-  --manifest /tmp/<slug>-manifest.json
+  --coverage-matrix "$WORK/evidence/coverage-matrix.json" \
+  --oracle-stdout  "$WORK/evidence/oracle/<trial>/verifier/test-stdout.txt" \
+  --nop-stdout     "$WORK/evidence/nop/<trial>/verifier/test-stdout.txt" \
+  --oracle-result  "$WORK/evidence/oracle/<trial>/result.json" \
+  --nop-result     "$WORK/evidence/nop/<trial>/result.json" \
+  --agent-result   "$WORK/evidence/agent/<trial>/result.json" \
+  --mutation-evidence "$WORK/evidence/mutations.jsonl" \
+  --manifest "$WORK/gates/<slug>-manifest.json"
 ```
 
 `--nop-stdout` 用于 FAIL_TO_PASS / PASS_TO_PASS 的双向极性校验，evidence/final 阶段必填。
 `--reward-key` 用于 rewards 含多个键时指定主指标（reward.txt 解析为 `{"reward": x}`；reward.json 则是自定义指标集合）。
+`--work-dir` 覆盖过程区目录（默认按 `tasks/` 或平铺布局自动推导，见「项目布局」）；`--allow-legacy-placement` 只在历史题迁移期临时用，正式交付前必须把过程文件迁进 `work/<task>/`。
 `--legacy-tests` 仅用于历史题目过渡，新题不要使用。
 
 ## 质检返修
@@ -198,6 +221,7 @@ python3 "$TAL_SKILL_ROOT/scripts/task_quality_gate.py" "$TASK" \
 | 脚本 | 作用 |
 | --- | --- |
 | `local_env.sh` | 自定位并导出本机已验证路径变量 |
+| `task_workdir.py` | 解析/创建单题过程区目录 `work/<task>/{evidence,data,gates,notes}`；可 `--init`、`--json`、`--purge-ds-store` |
 | `task_quality_gate.py` | 分阶段门禁：静态红线、checksum 绑定、反证抽样重跑、难度校准、manifest、真实性/AI 文风（`--peer-task-dir`）与数据画像（`--peer-dataset-root`） |
 | `check_submission.py` | 提交前红线检查（task.toml / Dockerfile / tests / 真实性 / 题目类型） |
 | `check_test_quality.py` | 测试代码质量静态检查（断言下沉、条件逻辑、脆弱断言、命名、docstring 契约锚定、共享路径） |
@@ -210,7 +234,7 @@ python3 "$TAL_SKILL_ROOT/scripts/task_quality_gate.py" "$TASK" \
 
 ## 维护
 
-- 改过 `check_authenticity.py` / `dataset_profile.py` 之后必须跑回归：`bash tests/run_authenticity_regression.sh`。断言是「干净样本不误报、模板样本必被拦」；新增检查项要同时补正反两个 fixture（`tests/fixtures/clean_*` 与 `tests/fixtures/templated_*`）。
+- 改过 `check_authenticity.py` / `dataset_profile.py` / `task_workdir.py` / `task_quality_gate.py` 的 work 目录逻辑之后必须跑回归：`bash tests/run_authenticity_regression.sh` 与 `bash tests/test_task_workdir.sh`。断言是「干净样本不误报、模板样本必被拦」；新增检查项要同时补正反两个 fixture（`tests/fixtures/clean_*` 与 `tests/fixtures/templated_*`）。
 - 本项目历史题目（含已判通过的包）在新检查下会被报出问题，这是预期结果：它们是负例，不是回归基线。新的正例只以 `tests/fixtures/clean_*` 为准。
 - 每次平台以「AI 检测 / 合成数据 / 同质化」为由打回，都要往 `references/ai_style_playbook.md` 补一条判例（现象 → 本地应拦的检查项 → 改写写法）。
 

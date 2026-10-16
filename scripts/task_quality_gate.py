@@ -24,7 +24,16 @@ from pathlib import Path
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+try:
+    from task_workdir import legacy_siblings, resolve_work_dir
+except ImportError as exc:  # pragma: no cover - 安装不完整时 fail-closed
+    print(f"ERROR: 缺少 scripts/task_workdir.py（{exc}）；无法解析 work 目录，门禁不可用", file=sys.stderr)
+    raise SystemExit(2)
+
 STAGES = ("design", "contract", "evidence", "final")
+# 旧布局旁挂文件只在 evidence/final 阶段检查
+LEGACY_PLACEMENT_WARN_STAGES = ("evidence", "final")
 FORBIDDEN_TEST_PATTERNS = (
     (re.compile(r"sitecustomize", re.IGNORECASE), "不得使用 sitecustomize 注入测试故障"),
     (re.compile(r"PYTHONPATH\s*=|os\.environ\[['\"]PYTHONPATH", re.IGNORECASE), "不得通过 PYTHONPATH 注入测试故障"),
@@ -332,7 +341,7 @@ def find_dataset_generators(task: Path) -> list[Path]:
     return found
 
 
-def run_dataset_profile(task: Path, stage: str, args, issues: list[str]):
+def run_dataset_profile(task: Path, stage: str, args, issues: list[str], work_dir: Path):
     if stage not in {"evidence", "final"}:
         return
     generators = find_dataset_generators(task)
@@ -346,7 +355,8 @@ def run_dataset_profile(task: Path, stage: str, args, issues: list[str]):
     if not root.is_dir():
         issue(issues, f"dataset-root 不存在: {root}")
         return
-    output = args.dataset_profile or root.parent / (root.name + "-dataset-profile.json")
+    output = args.dataset_profile or work_dir / "gates" / f"{task.name}-dataset-profile.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, "-B", str(SCRIPT_DIR / "dataset_profile.py"), str(root), "--strict", "--output", str(output)]
     peers = [str(path.expanduser().resolve()) for path in (args.peer_dataset_root or [])]
     if peers:
@@ -358,7 +368,7 @@ def run_dataset_profile(task: Path, stage: str, args, issues: list[str]):
         issue(issues, f"dataset_profile.py 未通过（stage={stage}, exit={result.returncode}）")
 
 
-def run_authenticity_gate(task: Path, stage: str, args, issues: list[str]):
+def run_authenticity_gate(task: Path, stage: str, args, issues: list[str], work_dir: Path):
     """evidence/final 阶段的真实性、AI 文风与同质化门禁。
 
     单题扫描负责流水线骨架短语、单模板生成器、内部术语；同时传入 --peer-task-dir
@@ -377,7 +387,8 @@ def run_authenticity_gate(task: Path, stage: str, args, issues: list[str]):
             issue(issues, f"--peer-task-dir 不存在: {peer_path}")
             continue
         targets.append(str(peer_path))
-    json_out = task.parent / f"{task.name}-authenticity.json"
+    json_out = work_dir / "gates" / f"{task.name}-authenticity.json"
+    json_out.parent.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, "-B", str(checker), *targets, "--json-out", str(json_out), "--strict-style"]
     result = subprocess.run(command, text=True, capture_output=True)
     for line in result.stdout.splitlines():
@@ -387,13 +398,50 @@ def run_authenticity_gate(task: Path, stage: str, args, issues: list[str]):
         issue(issues, f"真实性/AI 文风门禁未通过（exit={result.returncode}）；证据见 {json_out}")
 
 
-def require_style_review(task: Path, stage: str, issues: list[str]):
+def scan_work_placement(task: Path, stage: str, args, issues: list[str], work_dir: Path):
+    """交付区 / 过程区分离检查：过程文件不得留在题目同级或题目目录内。
+
+    evidence 阶段只提示，final 阶段阻断（--allow-legacy-placement 可降级），
+    避免历史题在迁移前被硬拦。
+    """
+    if stage not in LEGACY_PLACEMENT_WARN_STAGES:
+        return
+    legacy = legacy_siblings(task)
+    if legacy:
+        moves = []
+        for path in legacy:
+            target_dir = "notes" if path.suffix == ".md" else "gates"
+            moves.append('mv "%s" "%s"' % (path, work_dir / target_dir / path.name))
+        message = ("过程文件仍留在题目同级（旧布局）：%s；应迁移到 %s。可执行：%s"
+                   % ([path.name for path in legacy], work_dir, " ; ".join(moves)))
+        if stage == "final" and not args.allow_legacy_placement:
+            issue(issues, "final 阶段要求过程文件位于 work 目录：" + message)
+        else:
+            print("  ⚠️  " + message)
+    inside = sorted(path.name for path in task.glob("*dataset-profile*.json"))
+    if inside:
+        print("  ⚠️  题目目录内仍有数据画像文件 %s；它参与 dirhash，移出会改变 checksum，"
+              "请在跑证据之前移出（画像属过程区）" % inside)
+    if (task / "ai_style_review.md").is_file():
+        print("  ⚠️  ai_style_review.md 仍在题目目录内（兼容位置）；新题请放 work/<task>/notes/")
+    foreign = sorted(path.name for path in task.parent.glob("*-authenticity.json")
+                     if not path.name.startswith(task.name + "-"))
+    if foreign:
+        print("  ⚠️  题目同级还有其它任务的过程文件残留 %s；确认无用后归入 work/_orphaned/" % foreign)
+
+
+def require_style_review(task: Path, stage: str, issues: list[str], work_dir: Path):
     """交付前必须有一份人工去 AI 味复核记录，不能只靠自动扫描放行。"""
     if stage != "final":
         return
-    candidates = [task.parent / f"{task.name}-ai-style-review.md", task / "ai_style_review.md"]
+    candidates = [
+        work_dir / "notes" / "ai-style-review.md",
+        work_dir / "notes" / f"{task.name}-ai-style-review.md",
+        task.parent / f"{task.name}-ai-style-review.md",
+        task / "ai_style_review.md",
+    ]
     if not any(path.is_file() for path in candidates):
-        issue(issues, "final 阶段缺少 ai_style_review.md（人工去 AI 味复核记录），"
+        issue(issues, "final 阶段缺少 ai-style-review.md（人工去 AI 味复核记录），"
                       f"应在 {candidates[0]} 给出逐段改写依据")
 
 
@@ -523,44 +571,32 @@ def declared_difficulty(task: Path) -> str | None:
 
 
 def validate_agent_calibration(task: Path, args, issues: list[str], local_checksum: str | None):
-    """L3-L4 必须附一次真实 agent 未满分的证据。
+    """可选的难度校准证据（**不是门禁**）。
 
-    NOP=0 只能证明「什么都不做拿不到分」，完全不能证明题目难 —— 一道简单题同样
-    NOP=0。而结算金额与难度绑定（L3-L4 = 800），没有验证的难度自评会被系统性推高。
-    这里要求一次真实 agent 的 trial 结果：reward < 1.0 才算「确实难住了模型」。
+    历史：2026-10-10 起这里要求 L3-L4 必须附一次「真实 agent 未满分」的 trial。
+    2026-10-15 用户明确决定去掉该门禁：题目难度由平台自带的 Agent evals 评定，本地不再用
+    agent reward 阻断交付。现在 `--agent-result` 只在提供时打印 reward 与 checksum 自洽性，
+    不向 issues 写入任何失败项（解析失败也只提示）。
     """
-    difficulty = declared_difficulty(task)
-    if difficulty not in {"hard", "expert"}:
-        return
     if not args.agent_result:
-        issue(
-            issues,
-            f"[metadata].difficulty={difficulty}（对应 L3-L4）必须提供一次真实 agent 的 trial "
-            "result.json（--agent-result），用于证明题目确实难住了模型；NOP=0 不能替代",
-        )
+        print("  ℹ️  难度校准：未提供真实 agent trial（--agent-result）；该项不是门禁，跳过")
         return
     agent_path = Path(args.agent_result)
     if not agent_path.is_file():
-        issue(issues, f"缺少真实 agent 证据: {agent_path}")
+        print(f"  ℹ️  难度校准：agent 证据不存在（{agent_path}）；非门禁，忽略")
         return
-    parsed = read_harbor_result(agent_path, "Agent 难度校准 result", issues, args.reward_key)
+    scratch: list[str] = []
+    parsed = read_harbor_result(agent_path, "Agent 难度校准 result", scratch, args.reward_key)
     if parsed is None:
+        print("  ℹ️  难度校准：agent 证据无法解析；非门禁，忽略（" + "; ".join(scratch)[:200] + "）")
         return
     reward, checksum = parsed
+    difficulty = declared_difficulty(task)
     if local_checksum is not None and checksum != local_checksum:
-        issue(
-            issues,
-            "真实 agent 证据与当前题目内容不一致："
-            f"证据 task_checksum={checksum}，本地 dirhash={local_checksum}",
-        )
-    if reward >= Decimal("1.0"):
-        issue(
-            issues,
-            f"真实 agent 拿到了满分（reward={reward}），说明题目达不到 {difficulty} 档；"
-            "请提高难度或下调 difficulty 并同步调整结算档位",
-        )
+        print(f"  ℹ️  难度校准：difficulty={difficulty}，agent reward={reward}，"
+              f"但证据 checksum={checksum[:12]}… 与本地 dirhash={local_checksum[:12]}… 不一致（非门禁，仅记录）")
     else:
-        print(f"  ✅ 难度校准：真实 agent 未满分（reward={reward}），与 difficulty={difficulty} 相称")
+        print(f"  ℹ️  难度校准：difficulty={difficulty}，agent reward={reward}，checksum 与当前题目一致（非门禁，仅记录）")
 
 
 def resolve_harbor_tooling(args, issues: list[str]):
@@ -709,8 +745,8 @@ def main() -> int:
     parser.add_argument(
         "--agent-result",
         type=Path,
-        help="真实 agent（非 oracle/nop）trial 的 result.json；difficulty 为 hard/expert 时必填，"
-             "要求 reward < 1.0 以证明题目确实难住了模型",
+        help="真实 agent（非 oracle/nop）trial 的 result.json；可选。提供时只记录 reward 并校验"
+             "checksum 自洽性；2026-10-15 起不再是门禁（难度由平台 Agent evals 评定）",
     )
     parser.add_argument("--mutation-evidence", type=Path)
     parser.add_argument("--manifest", type=Path)
@@ -719,6 +755,10 @@ def main() -> int:
                         help="同批其它题目的数据目录，用于横向比较 DATA_SOURCE.txt 是否同款模板")
     parser.add_argument("--peer-task-dir", type=Path, nargs="*", default=[],
                         help="同批其它题目目录，用于跨题近重复句与流水线骨架共用检查")
+    parser.add_argument("--work-dir", type=Path,
+                        help="过程区工作目录；默认按 tasks/ 或平铺布局推导（见 scripts/task_workdir.py）")
+    parser.add_argument("--allow-legacy-placement", action="store_true",
+                        help="过渡期：final 阶段不因过程文件仍在题目同级而失败（历史题迁移用）")
     parser.add_argument("--dataset-profile", type=Path, help="数据画像 JSON 输出路径")
     parser.add_argument("--project-id", help="用户认领后明确提供的正式项目编号；不会从目录名推断")
     parser.add_argument(
@@ -746,6 +786,8 @@ def main() -> int:
         return 2
 
     issues: list[str] = []
+    work_dir, layout, _project_root = resolve_work_dir(task, args.work_dir)
+    print(f"WORK_DIR: {work_dir}  (layout={layout})")
     project_id = validate_project_id(task, args.stage, args.project_id, issues)
     scan_required_files(task, issues)
     scan_forbidden_artifacts(task, issues)
@@ -760,9 +802,10 @@ def main() -> int:
         validate_agent_calibration(task, args, issues, local_checksum)
         recheck_mutations(task, args, issues)
     run_contract_audit(task, args.stage, args, issues)
-    run_dataset_profile(task, args.stage, args, issues)
-    run_authenticity_gate(task, args.stage, args, issues)
-    require_style_review(task, args.stage, issues)
+    run_dataset_profile(task, args.stage, args, issues, work_dir)
+    run_authenticity_gate(task, args.stage, args, issues, work_dir)
+    scan_work_placement(task, args.stage, args, issues, work_dir)
+    require_style_review(task, args.stage, issues, work_dir)
     run_checker(task, args.stage, args, issues)
     if args.stage == "final" and not issues:
         write_manifest(task, args, issues, project_id)

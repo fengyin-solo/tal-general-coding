@@ -19,6 +19,7 @@ design -> contract -> evidence -> final
 完成场景、难度、数据方案、合法题目类型和题目概念查重。此阶段可以没有最终 tests，但不能创建最终交付物之外的伪题目目录。
 
 ```bash
+WORK="$(python3 "$TAL_SKILL_ROOT/scripts/task_workdir.py" "/absolute/path/to/task" --init)"
 python3 scripts/task_quality_gate.py /absolute/path/to/task \
   --stage design
 ```
@@ -33,9 +34,10 @@ contract 在执行顺序上强制分为两个子阶段；这是同一公开 stag
 行为 ID 必须匹配 `[A-Z][A-Z0-9_-]*-[0-9]{2,}`（如 `JSON-01`、`FILE-03`、`BASE-01`），并在矩阵、coverage package 与 mutation evidence 中保持完全一致；`B001` 等无连字符编号不合法。矩阵只能在两遍人工复核真实完成后写入 `reviewed_instruction_word_by_word: true` 与 `reviewed_tests_after_authoring: true`。默认 L3-L4 时还必须写入至少三个 `core_challenges`，每项至少两个 `direct_tests` 并指向已注册的 `combination_case`；L1/L2 必须记录用户明确降级原因。任何 instruction 修改都必须退回 contract-A；任何 fixture、入口、注册名或断言修改都必须重做 contract-B 整篇复读。最终 contract 命令必须提供矩阵并运行 `contract_audit.py --strict`，不能只使用 skip 静态检查。此阶段仍可以跳过实际 Oracle，但不能声明已覆盖。
 
 ```bash
+WORK="$(python3 "$TAL_SKILL_ROOT/scripts/task_workdir.py" "/absolute/path/to/task" --init)"
 python3 scripts/task_quality_gate.py /absolute/path/to/task \
   --stage contract \
-  --coverage-matrix /tmp/task-coverage-matrix.json
+  --coverage-matrix "$WORK/evidence/coverage-matrix.json"
 ```
 
 ### evidence
@@ -44,26 +46,28 @@ python3 scripts/task_quality_gate.py /absolute/path/to/task \
 
 - Oracle reward 必须严格为 `1.0`，NOP reward 必须严格为 `0.0`；任何 NOP 正分都硬失败
 - Oracle 与 NOP 的 `task_checksum` 必须相同，**且等于当前题目目录的 dirhash**。门禁调用 Harbor 自身的 `Task.checksum` 计算本地值并比对——跑完验证之后再改任何文件，这里就会硬失败，必须重跑
-- `difficulty` 为 `hard`/`expert` 时，必须提供一次真实 agent（非 oracle/nop）的 trial 结果，且其 reward **严格小于 1.0**
+- `difficulty` 为 `hard`/`expert` 时不再强制要求真实 agent 未满分的证据（2026-10-15 用户决定去掉该门禁）；如提供 `--agent-result`，只校验它与当前题目 `checksum` 是否一致并打印 reward 供留痕
 - 每条反证必须带 `mutation_target` + `mutation_patch`（unified diff）+ `mutation_operator` + 应用后哈希；门禁会实际应用补丁并核对哈希
 - 门禁随机抽 3 条反证**真实重跑**（应用变异后跑 Oracle trial），要求 reward ≠ 1.0
 - 必须提供 NOP 的 verifier stdout，用于 FAIL_TO_PASS / PASS_TO_PASS 双向极性校验
 - 测试代码必须通过 `check_test_quality.py` 静态检查（断言下沉、条件逻辑、命名、docstring 契约锚定等）
+- 过程文件必须落在 `work/<task>/`：旧布局旁挂文件（`<task>-authenticity.json` / `-provenance.json` / `-dataset-profile.json` / `-ai-style-review.md`）在 evidence 阶段告警、final 阶段直接失败；历史题迁移期可用 `--allow-legacy-placement` 降级
 
 Harbor trial 默认顺序执行，并为每次运行指定全局唯一的 `--trial-name` 与独立 `--trials-dir`；禁止不同任务并行复用 `oracle`/`nop` 等相同 trial name，以免 Docker Compose 容器、网络或镜像冲突导致串题：
 
 ```bash
+WORK="$(python3 "$TAL_SKILL_ROOT/scripts/task_workdir.py" "/absolute/path/to/task" --init)"
 python3 scripts/task_quality_gate.py /absolute/path/to/task \
   --stage evidence \
-  --coverage-matrix /tmp/task-coverage-matrix.json \
-  --oracle-stdout /tmp/oracle/verifier/test-stdout.txt \
-  --nop-stdout /tmp/nop/verifier/test-stdout.txt \
-  --oracle-result /tmp/oracle/result.json \
-  --nop-result /tmp/nop/result.json \
-  --agent-result /tmp/agent/result.json \
-  --mutation-evidence /tmp/task-mutation-evidence.jsonl \
-  --dataset-root /tmp/task-generated-data \
-  --dataset-profile /tmp/task-dataset-profile.json
+  --coverage-matrix "$WORK/evidence/coverage-matrix.json" \
+  --oracle-stdout "$WORK/evidence/oracle/<trial>/verifier/test-stdout.txt" \
+  --nop-stdout "$WORK/evidence/nop/<trial>/verifier/test-stdout.txt" \
+  --oracle-result "$WORK/evidence/oracle/<trial>/result.json" \
+  --nop-result "$WORK/evidence/nop/<trial>/result.json" \
+  --agent-result "$WORK/evidence/agent/<trial>/result.json" \
+  --mutation-evidence "$WORK/evidence/mutations.jsonl" \
+  --dataset-root "$WORK/data/generated" \
+  --dataset-profile "$WORK/gates/<task>-dataset-profile.json"
 ```
 
 故障注入只能通过公开、外部可观察的故障场景实现。禁止 `sitecustomize`、`PYTHONPATH`、monkey patch 系统调用、替换 `sys.modules` 或依赖临时文件名和参考实现私有顺序。
@@ -74,7 +78,7 @@ python3 scripts/task_quality_gate.py /absolute/path/to/task \
 | --- | --- |
 | `--reward-key` | `rewards` 含多个键时指定主指标。`reward.txt` 解析为 `{"reward": x}`；`reward.json` 是自定义指标集合，单键时自动采用 |
 | `--recheck-mutations N` | 抽样重跑的反证条数，默认 3；`0` 表示跳过（会打印提示，L3-L4 不建议跳过） |
-| `--agent-result PATH` | 真实 agent 的 trial `result.json`；`difficulty` 为 hard/expert 时必填 |
+| `--agent-result PATH` | 真实 agent 的 trial `result.json`；可选（2026-10-15 起不再是门禁），只做 checksum 自洽校验并记录 |
 | `--nop-stdout PATH` | NOP 的 verifier stdout；evidence/final 必填，用于 FAIL_TO_PASS / PASS_TO_PASS 极性校验 |
 | `--legacy-tests` | 测试代码质量检查降级为警告，**仅用于历史题目过渡**，新题不要使用 |
 | `--harbor-root` / `--uv-bin` | 覆盖 Harbor 与 uv 位置；默认读 `TAL_HARBOR_ROOT` / `TAL_UV_BIN`，再回退到本机已验证路径 |
@@ -84,18 +88,19 @@ python3 scripts/task_quality_gate.py /absolute/path/to/task \
 最终阶段必须使用同一份未修改题目重新运行全部证据，并生成题目目录外的 manifest：
 
 ```bash
+WORK="$(python3 "$TAL_SKILL_ROOT/scripts/task_workdir.py" "/absolute/path/to/task" --init)"
 python3 scripts/task_quality_gate.py /absolute/path/to/task \
   --stage final \
   --project-id 由用户认领后明确提供的编号 \
-  --coverage-matrix /tmp/task-coverage-matrix.json \
-  --oracle-stdout /tmp/oracle/verifier/test-stdout.txt \
-  --oracle-result /tmp/oracle/result.json \
-  --nop-result /tmp/nop/result.json \
-  --agent-result /tmp/agent/result.json \
-  --mutation-evidence /tmp/task-mutation-evidence.jsonl \
-  --manifest /tmp/task-final-manifest.json \
-  --dataset-root /tmp/task-generated-data \
-  --dataset-profile /tmp/task-dataset-profile.json
+  --coverage-matrix "$WORK/evidence/coverage-matrix.json" \
+  --oracle-stdout "$WORK/evidence/oracle/<trial>/verifier/test-stdout.txt" \
+  --oracle-result "$WORK/evidence/oracle/<trial>/result.json" \
+  --nop-result "$WORK/evidence/nop/<trial>/result.json" \
+  --agent-result "$WORK/evidence/agent/<trial>/result.json" \
+  --mutation-evidence "$WORK/evidence/mutations.jsonl" \
+  --manifest "$WORK/gates/<task>-manifest.json" \
+  --dataset-root "$WORK/data/generated" \
+  --dataset-profile "$WORK/gates/<task>-dataset-profile.json"
 ```
 
 manifest 保存所有交付文件 SHA-256 和证据路径（含 `agent_result`）。题面、tests、environment、solution 任意文件发生变化后，旧证据失效，必须重跑 evidence 和 final。加权评分不能豁免 NOP=0；允许使用与题面核心能力一致的自然准入门槛，但禁止固定扣除 NOP 基线分、识别 agent、测试名暗号、隐藏 canary 或无关全局失败。
@@ -114,7 +119,7 @@ manifest 保存所有交付文件 SHA-256 和证据路径（含 `agent_result`�
 - 缺少必需文件 `task.toml` / `instruction.md` / `environment/Dockerfile` / `solution/solve.sh` / `tests/test.sh` 时失败（`tests/test_outputs.py` 只提示，非 pytest 型 verifier 可省略）。
 - evidence/final 缺少 Oracle result、NOP result，Oracle reward 不严格等于 `1.0`，NOP reward 不严格等于 `0.0`，或两份 `task_checksum` 不同，均失败。
 - **当前题目目录的 dirhash 与证据 `task_checksum` 不一致时失败** —— 这是发现「验证后又改了题」的唯一手段。
-- `difficulty` 为 `hard`/`expert` 但缺少真实 agent 证据，或该 agent reward ≥ `1.0` 时失败。
+- 提供的 `--agent-result` 与当前题目 `checksum` 不一致时失败（reward 数值本身不再作为失败条件）。
 - 反证缺少 `mutation_target` / `mutation_patch` / `mutation_operator`，补丁无法干净应用，或应用后哈希与 `mutation_sha256` 不符时失败。
 - 反证抽样重跑中任一条应用变异后 Oracle 仍得 `1.0` 时失败。
 - 等价变异体声明缺少 `equivalence_reason`，或占比超过 10% 时失败。
