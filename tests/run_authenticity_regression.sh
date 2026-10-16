@@ -49,6 +49,9 @@ check "跨题来源说明比较" 0 $?
 
 echo "== harbor-package-review 第 0 层（L6 风控红线）"
 REVIEW_ROOT="${TAL_REVIEW_SKILL_ROOT:-$HOME/.codex/skills/harbor-package-review}"
+L6_WORK_ROOT="$(cd "$(mktemp -d /tmp/tal-l6-work.XXXXXX)" && pwd -P)"
+# 第 0 层检查器把 authenticity JSON 写进过程区；回归时重定向到临时目录，避免污染 fixtures。
+export TAL_WORK_ROOT="$L6_WORK_ROOT"
 CHECK_PACKAGE="$REVIEW_ROOT/scripts/check_package.py"
 
 l6_verdict() {
